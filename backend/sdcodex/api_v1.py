@@ -1315,6 +1315,14 @@ def system_rebuild():
     from . import rebuilder as rebuilder_mod
 
     ok, msg = rebuilder_mod.start_rebuild()
+    # Augment the local-mode message so the user knows what to expect in
+    # Pinokio (the process dies and must be restarted from the launcher).
+    if ok and rebuilder_mod.rebuild_capability().get("mode") == "local":
+        msg = (
+            "Rebuilding frontend and restarting backend… "
+            "If you are running via Pinokio, click \u2018Start\u2019 in the launcher "
+            "once the app goes offline to bring it back."
+        )
     return jsonify({"ok": ok, "message": msg}), (200 if ok else 409)
 
 

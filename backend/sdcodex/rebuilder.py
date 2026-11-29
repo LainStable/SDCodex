@@ -13,7 +13,9 @@ effect. This module:
 import logging
 import os
 import re
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -652,12 +654,69 @@ def _resolve_ports(port_specs: list, live_port: int | None,
     return wanted
 
 
+def _rebuild_frontend_local(root: str) -> bool:
+    """Run ``npm ci && npm run build`` if the Vite source tree is present.
+
+    Returns True when the build succeeded (or when there is nothing to build),
+    False on failure.  Logs progress to .rebuild.log so the UI can tail it.
+    """
+    app_src = os.path.join(root, "app")
+    static_dir = os.path.join(root, "backend", "sdcodex", "static")
+    if not os.path.isfile(os.path.join(app_src, "package.json")):
+        # Not a Pinokio / local-dev layout; nothing to do.
+        return True
+
+    npm = shutil.which("npm") or "npm"
+    _rlog("local restart: Vite source found — rebuilding frontend")
+    try:
+        r = subprocess.run(
+            [npm, "ci"],
+            cwd=app_src,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if r.returncode != 0:
+            _rlog(f"local restart: npm ci failed — {(r.stderr or r.stdout).strip()[:300]}")
+            return False
+        _rlog("local restart: npm ci done; building bundle")
+        r = subprocess.run(
+            [npm, "run", "build", "--", "--outDir", static_dir, "--emptyOutDir"],
+            cwd=app_src,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if r.returncode != 0:
+            _rlog(f"local restart: npm run build failed — {(r.stderr or r.stdout).strip()[:300]}")
+            return False
+        _rlog("local restart: frontend built successfully")
+        return True
+    except subprocess.TimeoutExpired as exc:
+        _rlog(f"local restart: frontend build timed out ({exc})")
+        return False
+    except Exception as exc:
+        _rlog(f"local restart: frontend build error ({exc})")
+        return False
+
+
 def _restart_process() -> None:
-    """Bare metal: re-exec the backend (code runs live from disk)."""
-    _rlog("local restart started; no Docker image build is required")
+    """Bare metal: rebuild the frontend (Pinokio/local-dev layout) then re-exec.
+
+    In Pinokio the frontend is a pre-built Vite bundle baked into
+    ``backend/sdcodex/static/``.  After ``git pull`` the source changes but
+    the bundle does not, so we rebuild it here before handing control to the
+    new Python process.  If the build fails we restart anyway so the backend
+    is not left dead — the user will see the old UI but can run Update again.
+    """
+    _rlog("local restart started")
     time.sleep(2)
+
+    root = root_dir()
+    _rebuild_frontend_local(root)
+
     clear_rebuild()
-    run_py = os.path.join(root_dir(), "backend", "run.py")
+    run_py = os.path.join(root, "backend", "run.py")
     logger.warning("Restarting backend process")
     os.execv(sys.executable, [sys.executable, run_py])
 

@@ -224,6 +224,15 @@ def create_app(db_path: str | None = None) -> Flask:
         db.create_all()
         _ensure_user_theme_column(app)
         _ensure_download_base_model_column(app)
+        # Seed install_mode from the runtime on first start so the Settings
+        # UI shows the correct value without the user having to set it.
+        from . import rebuilder as _rebuilder
+        from .models import Setting as _Setting
+        if db.session.get(_Setting, "install_mode") is None:
+            _mode = _rebuilder.runtime_mode()
+            db.session.add(_Setting(key="install_mode", value=_mode))
+            db.session.commit()
+            app.logger.info("Seeded install_mode = %s", _mode)
 
     # Installed plugins (entrypoint init is optional; page-only plugins skip).
     try:
