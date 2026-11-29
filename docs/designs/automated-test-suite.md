@@ -1,815 +1,302 @@
 # Automated Test Suite for SDCodex
 
 *   **Author:** nakedlittlezombie
-*   **Status:** Draft
+*   **Status:** Draft (Revised)
 *   **Date:** 2026-11-03
+*   **Last Updated:** 2026-11-29
+
+--------------------------------------------------------------------------------
+
+## Glossary
+
+*   **core checkout:** The active development repository (`SDCodex/`) containing `backend/`, `app/`, `plugins/`, and `run_tests.sh`.
+*   **test deployment (`testing/`):** The separate, deployed Docker Compose instance and its directory. Protected by `AGENTS.md`: never modified, stopped, rebuilt, or targeted by tests.
+*   **backend suite:** The Python `pytest` suite under `backend/tests/` (covering Flask handlers, `rebuilder.py` logic, Compose split, and plugin page links).
+*   **frontend suite:** The TypeScript `vitest` suite under `app/src/**/*.test.ts`.
 
 --------------------------------------------------------------------------------
 
 ## Overview
 
-This design adds an automated test suite to SDCodex: a backend suite that
-executes the Flask application in-process and asserts on its HTTP handlers and
-on the pure logic behind the self-rebuild path, plus a frontend suite that
-covers the fallback chains and path-parsing helpers where silent regressions
-have previously originated.
+This design adds an automated test suite to the SDCodex core checkout: a Python `pytest` backend suite that executes the Flask application in-process and asserts on HTTP handlers, `rebuilder.py` pure/parameterized logic, Compose override integrity, and plugin page routing; plus a TypeScript `vitest` frontend suite covering pure helper functions (`categories.ts`, `scan.ts`, `backend.ts`).
 
-The suite runs from a single command, needs no Docker daemon and no running
-stack, and lives in the sibling `testing/` repository so that the core
-repository and the deployed test environment are left exactly as they are.
+The suite runs from a single command (`bash run_tests.sh`), completes in under 15 seconds locally, requires no Docker daemon, no browser, and no network access, and leaves the `testing/` deployment untouched.
 
 ## The Problem
 
-SDCodex has no automated tests. `app/package.json` defines `dev`, `build`,
-`lint` and `preview` but no `test` script. `backend/requirements.txt` carries
-runtime dependencies only. No plugin ships a test runner. Nothing executes
-automatically before a change reaches the deployment.
+SDCodex's core (`backend/` and `app/`) has no automated test runner: `app/package.json` defines `dev`, `build`, `lint`, and `preview` with no `test` script, and `backend/requirements.txt` carries runtime dependencies only. (One plugin, `plugins/sdcodex-airenamer`, ships a 11-test `unittest` suite at `plugins/sdcodex-airenamer/tests/test_plugin_backend.py`, which establishes the `pytest`-compatible precedent; the core and other plugins have none.)
 
-> **Correction (2026-11-03, during EGM drift review).** The statement above was
-> wrong when written. `plugins/sdcodex-airenamer` ships a `unittest`-based
-> suite at `plugins/sdcodex-airenamer/tests/test_plugin_backend.py`, collected
-> and run by pytest — 11 tests, currently passing. The other four plugins, the
-> backend and the frontend have no test runner. The design below is
-> unaffected: the goal is a suite covering the core, and the AI Renamer suite
-> is an existing precedent for the pytest approach this design adopts.
+Because core logic has no automated assertions, regressions have surfaced only in manual deployments:
 
-That gap has already cost the project once. The rebuild path was verified by
-hand and shipped with a self-kill flaw: the rebuild ran in a thread inside the
-app container, so `me.stop()` killed its own process. All six logged rebuilds
-died at "stopping old self", the container swap never ran, and a stale
-port-less `sdcodex-new` was left behind. Recovering from that state is where a
-default-port container slips in.
-
-The gap shapes how risky code gets validated. `_resolve_ports()` in
-`backend/sdcodex/rebuilder.py` implements four-tier port precedence and is
-described in the project record as "verified with a 9-scenario simulation" — a
-simulation, not a suite. `_interp` resolves nested Compose defaults
-innermost-first; a single-pass outer-first regex left a stray `}` and broke
-every rebuild port mapping, and the fix was to loop to a fixed point. Neither
-behaviour is pinned by an assertion.
-
-The same pattern recurs elsewhere. `docker-compose.yml` and
-`docker-compose.override.yml` split responsibilities by convention, with the
-core file kept pristine and plugin-owned sections delimited by
-`--- PLUGIN VOLUMES START ---` and `--- PLUGIN ENV START ---` markers. Nothing
-checks that split survives a plugin install. Plugin pages are embedded as
-iframes at `/api/plugins/<plugin-id>/page/<page-slug>`, and a relative link
-inside plugin HTML resolves as an invalid page slug, which renders a
-missing-page screen instead of raising an error.
-
-These are all test-shaped problems that the absence of a harness forced into a
-manual, incident-driven workflow.
-
-The proposed solution is a test suite that executes those behaviours rather
-than arguing about them.
+1.  **Rebuild & port precedence:** While the earlier `me.stop()` self-kill flaw was resolved by delegating the container swap to `backend/sdcodex/swap_helper.py`, the non-Docker logic that feeds it — `_resolve_ports()` (four-tier host-port precedence) and `_interp()` (innermost-first Compose variable interpolation, where a single-pass regex previously left a stray `}` and broke rebuild port mappings) — is pinned only by prose in `MEMORY.md`, not by assertions.
+2.  **Compose override split:** `docker-compose.yml` must remain untouched while `docker-compose.override.yml` holds plugin-owned volume and environment blocks under `# --- PLUGIN VOLUMES START ---` / `# --- PLUGIN ENV START ---` markers (`updater.py:1047–1048`). Nothing verifies that contract automatically.
+3.  **Plugin page routing:** Plugin pages are embedded as iframes at `/api/plugins/<plugin-id>/page/<page-slug>`. A relative link such as `tasks.html` resolves as an invalid slug and renders a missing-page screen instead of raising an error (`api_v1.py:2157–2164`).
+4.  **Frontend pure helpers:** Mapping helpers (`categories.ts`, `scan.ts`, `backend.ts`) and icon alias resolution (`fanIcon.tsx` in the project record) can silently misclassify models or fall back incorrectly without an automated check.
 
 ## Goals
 
-*   Provide one command that runs every test in the project and exits non-zero
-    on failure.
-*   Execute the rebuild and port-resolution logic as assertions, including the
-    nine port scenarios that currently exist only as prose.
-*   Pin the Compose split and the plugin page routing contract so a regression
-    fails in CI instead of rendering a blank screen.
-*   Leave the existing deployment untouched: the test environment, its
-    container and its image must be byte-identical after a test run.
-*   Make a red result meaningful, so it gets acted on rather than ignored.
+*   Provide one command (`bash run_tests.sh`) at the core checkout root that runs all backend, static, and frontend tests, completes in `< 15 s` locally, and exits with the first non-zero status in run order if any stage fails.
+*   Execute `_interp()` and `_resolve_ports()` as parameterized assertions, including all four precedence tiers and all nine documented port scenarios.
+*   Pin the Compose override split and plugin page routing contract so regressions fail in CI before release.
+*   Leave the `testing/` test deployment (its directory, container, and image) byte-identical and untouched.
+*   Enforce the suite automatically in CI on push/PR to `main` and before release.
 
 ## Non-Goals
 
-*   Not a rewrite of `backend/sdcodex/` or `app/src/`. Production code is not
-    being restructured for testability; tests are added around it.
-*   Not a change to the plugin distribution model, the Plugin Hub catalogue, or
-    the beta-channel branching scheme.
-*   Not a change to the self-update or blue-green rebuild mechanism.
-*   Not a browser-based end-to-end suite. A browser dependency and a large
-    install are not worth it, because the highest-value targets here are pure
-    functions and HTTP handlers.
+*   Not a rewrite of `backend/sdcodex/` or `app/src/`. Existing seams (`create_app(db_path)`, `_resolve_ports(...)`, `_interp(value, env)`) are used as-is; at most one minimal pure helper export (`resolveIcon` in `app/src/components/fanIcon.tsx`) is permitted if `fanIcon` unit tests are included rather than deferred to manual checks.
+*   Not a Docker-based integration environment. No live daemon is contacted; blue-green container swaps (`_rebuild_container()`, `swap_helper.py`) remain manual checks.
+*   Not a browser-based end-to-end suite (Playwright/Selenium).
 *   Not a performance benchmarking suite.
-*   Not a coverage-percentage gate on the first release of the suite.
+*   Not a coverage-percentage gate on the first release (`pytest-cov` is omitted from release 1).
+*   Not test suites inside the independent plugin repositories; only a static link/manifest check over installed `plugins/<id>/pages/` is included in core.
 
 ## Critical User Journeys (CUJs)
 
 ### CUJ 1: Run the whole suite before pushing a core change
 
-*   **Given**: A developer has modified `backend/sdcodex/` or `app/src/` on a
-    branch, with Python 3.11+ and Node 20+ available locally.
-*   **When**: They run the single test command from the repository root.
-*   **Then**: Backend and frontend tests both execute and report a combined
-    pass or fail. A failure names the failing test and its assertion. The exit
-    code is non-zero.
+*   **Given**: A developer has modified `backend/sdcodex/` or `app/src/` in the core checkout, with Python 3.11+ and Node 20+ available.
+*   **When**: They run `bash run_tests.sh` from the core checkout root.
+*   **Then**: Backend (`pytest`) and frontend (`npm test` / `vitest`) stages both execute and report a combined summary (including the tested Git `HEAD` and dirty state). Any failure names the failing test and assertion, and the script exits non-zero.
 
-### CUJ 2: Change port precedence and get told if it is wrong
+### CUJ 2: Change port precedence and verify all nine scenarios
 
-*   **Given**: A developer edits `_resolve_ports()` in
-    `backend/sdcodex/rebuilder.py`.
+*   **Given**: A developer edits `_resolve_ports()` in `backend/sdcodex/rebuilder.py`.
 *   **When**: They run the backend suite.
-*   **Then**: The nine scenarios previously only argued about execute as
-    assertions, and the report identifies which behaviours changed.
+*   **Then**: All nine documented port scenarios and the structural invariant execute as assertions, reporting which scenario or tier regressed.
 
-### CUJ 3: Add a plugin without breaking the Compose split
+### CUJ 3: Verify the Compose override split
 
-*   **Given**: A developer adds a plugin with volumes, causing
-    `docker-compose.override.yml` to be regenerated with a new
-    `--- PLUGIN VOLUMES START ---` block.
-*   **When**: They run the backend suite.
-*   **Then**: The suite asserts that `docker-compose.yml` is unchanged from its
-    committed form, that the override contains the new volume block, and that
-    the marker delimiters still separate plugin-owned content.
+*   **Given**: A `docker-compose.override.yml` exists (or is generated via `updater.apply_volume_config` in a temporary directory).
+*   **When**: The backend suite runs `test_compose_split.py`.
+*   **Then**: The suite asserts that `docker-compose.yml` is clean against `HEAD`, the override parses as valid YAML, and plugin-tagged lines (`# [<plugin-id>]`) appear only within the marker-bounded regions.
 
 ### CUJ 4: Catch a broken plugin page link before it ships
 
-*   **Given**: A developer edits a page under `plugins/<id>/pages/` and
-    introduces a relative link such as `tasks.html`.
-*   **When**: They run the suite.
-*   **Then**: A test asserts every internal page link resolves to a routed page
-    slug, and the failure message shows the offending file and the expected
-    full URL form.
+*   **Given**: Installed plugins exist under `plugins/<id>/pages/` (otherwise the test skips loudly).
+*   **When**: The backend suite runs `test_plugin_page_links.py`.
+*   **Then**: Every internal `href`/`src` page reference is validated against `api_v1._PAGE_RE` (`/api/plugins/<plugin-id>/page/<page-slug>` with optional `?query` / `#fragment`), and `plugin.json` `nav_items[].page` entries are verified against `.html` files on disk.
 
-### CUJ 5: Verify the deployment is untouched by the test run
+### CUJ 5: Verify the test deployment is untouched
 
-*   **Given**: The core test environment runs the suite.
-*   **When**: The suite completes.
-*   **Then**: The test deployment's container, image tag and filesystem are
-    identical to their pre-run state. The suite never touches the test
-    deployment directory, never runs `docker compose up` or `docker compose
-    build` in the core tree, and never retags the production image.
+*   **Given**: The `testing/` deployment is running or present on the same host.
+*   **When**: `bash run_tests.sh` runs in the core checkout.
+*   **Then**: All writes stay within pytest `tmp_path` (via `SDCODEX_ROOT`, `PLUGINS_DIR`, `DATABASE_URL`, and `SECRET_KEY`); `DOCKER_HOST` is set to an invalid socket and `docker` CLI invocations are blocked; `testing/` is never read or modified.
 
 --------------------------------------------------------------------------------
 
 ## Open Questions
 
-*   **Language**: Is the sibling `testing/` repository written in Python, or
-    should it be Node? A polyglot suite needs two runners and two CI steps.
-*   **Docker stubbing depth**: `_resolve_ports()` reads live Docker state. How
-    much of that is stubbed — the Docker SDK client only, or container
-    inspection as well?
-*   **Frontend runner**: Vitest matches the Vite toolchain, but the repository
-    has no test dependency of any kind today. Is adding one acceptable, or
-    should frontend coverage stay limited to checks that run under Node's own
-    test runner? This choice has a consequence the brief did not raise: the
-    Dockerfile runs `npm ci` without `--omit=dev`, so a runner added as a
-    `devDependency` would be installed into the production image. Node's
-    built-in runner avoids the question; Vitest does not. See the Placement
-    Rules section below.
-*   **CI trigger**: Should the suite run on every push to `upstream/main`, or
-    only on release? The current release workflow gates on `tsc --noEmit` and
-    `npm run build` alone.
-*   **Plugin coverage**: Do the plugin repositories get their own suites in
-    their own repositories, or does the sibling suite reach into them? They
-    are separate Git repositories with separate release cycles.
+*   **Language:** **Resolved** — Python (`pytest`) for backend/static checks and TypeScript (`vitest`) for frontend helpers, unified under `run_tests.sh`.
+*   **Docker stubbing depth:** **Resolved** — `_resolve_ports()` and `_interp()` require no Docker client at all; `_docker_client()` (used only on the app-side rebuild thread, while `swap_helper.py:63` builds its own client) is not needed by the unit suite.
+*   **Frontend runner:** **Resolved** — **Vitest** (`3.1.1`), matching the Vite 8 + TypeScript toolchain. `tsconfig.app.json` excludes `src/**/*.test.ts` so `npm run build` (`tsc -b && vite build`) is unaffected.
+*   **Plugin coverage:** **Resolved** — Plugin repos keep their own release cycles; core runs only a static page-link and manifest check when plugins are installed.
+*   **CI trigger:** **Resolved** — Run `bash run_tests.sh` on every push and pull request to `main` via `.github/workflows/test.yml`, and as a prerequisite in the release workflow.
 
-## Technical Plan (Architecture)
+--------------------------------------------------------------------------------
+
+## Proposed Architecture
 
 ### Where the suite lives
 
-The suite lives in the `testing/` sibling repository, not in core. `testing/`
-already carries its own `AGENTS.md`, `MEMORY.md`, `DESIGN.md`, `app/` and
-`backend/`, is ignored by the core repository through the `testing/` entry in
-`.gitignore`, and carries the same absence of a `test` script in its
-`app/package.json`.
+The suite lives inside the **core checkout** (`run_tests.sh`, `backend/tests/`, `backend/conftest.py`, `backend/requirements-test.txt`, `app/src/**/*.test.ts`, `app/vitest.config.ts`). Placing tests in core:
 
-**`testing/` is a checkout of the same upstream repository, not a copy.** Its
-`origin` remote is `https://github.com/LainStable/SDCodex.git` — the same URL
-the core checkout calls `upstream`. The two directories are therefore two
-working trees of one project, at different commits: the core checkout was at
-`c79000b` and `testing/` at `19ced1e`, twenty-five commits behind
-`origin/main` at the time of writing. This is the sense in which `testing/` is
-"the test environment": it is a deployed instance of the same code, with its
-own container, its own Compose stack and its own `.env`.
+1.  Satisfies `AGENTS.md` ("All work stays inside this checkout" and "test environment — including its Docker container and image — must remain untouched").
+2.  Binds tests directly to the Git revision being edited and tested in CI, eliminating cross-checkout drift (`testing/` is an independent deployment checkout).
+3.  Requires no cross-tree `sys.path` or `vite.config` filesystem hacks.
 
-That shared origin is what makes the placement decision non-obvious, and it
-cuts both ways.
+### Two runners, one entry point
 
-**The rule it protects.** The project rule is that the test environment —
-including its container and its image — must remain untouched. A suite that
-lives in core, or one that runs against the deployed `testing/` directory,
-would either share a tree with the deployment or require editing it. The
-suite therefore writes only inside `testing/`, and never inside the deployed
-application tree that the container serves.
-
-**The hazard it creates.** Because both trees come from the same repository,
-a change committed to `testing/` is a change to the project's own history, and
-a `git pull` in `testing/` moves the deployed instance forward. Two rules
-follow, and they are part of the design rather than incidental to it:
-
-*   The suite's own files — `run_tests.sh`, `backend/tests/`,
-    `backend/conftest.py`, the frontend `*.test.ts` files — are additions to
-    the `testing/` tree and nothing else. They must never touch
-    `testing/app/src/`, `testing/backend/sdcodex/` or `testing/docker-compose.yml`,
-    because those are the deployed application, not test scaffolding.
-*   The suite reads the **core** tree as its subject under test, not
-    `testing/`. `testing/` is 25 commits behind and its source files differ
-    from core's in twenty places, so a suite that asserted against
-    `testing/app/src/lib/categories.ts` would be testing stale code. The
-    fixtures resolve the core checkout by path and import from there.
-
-This means the suite is not self-contained inside `testing/`: it needs a path
-to the core checkout. The `core_root` fixture supplies it, from an
-environment variable with a sibling-relative default. When `testing/` is
-deployed as a container without the core tree present, the suite does not
-run — which is correct, because a deployed instance is a thing to observe, not
-a thing to test.
-
-### Two suites, two runners, one entry point
-
-The backend and frontend need different runners and different runtimes, so the
-suite is split by language while sharing one command:
-
-```text
-testing/
-├── run_tests.sh              <- single entry point, the only thing a human runs
-├── backend/
-│   ├── requirements-test.txt <- pytest and friends, pinned
-│   ├── conftest.py          <- shared fixtures: app factory, temp DB, stubs
-│   └── tests/
-│       ├── test_rebuilder_ports.py
-│       ├── test_rebuilder_interp.py
-│       ├── test_api_health.py
-│       ├── test_compose_split.py
-│       └── test_plugin_page_links.py
-├── app/
-│   ├── package.json          <- gains a "test" script
-│   └── src/**/*.test.ts      <- colocated frontend tests
-└── plugins/                  <- page-link checks only, no suites yet
-```
-
-`run_tests.sh` runs the backend suite, then the frontend suite, then the
-plugin checks, and exits non-zero if any stage fails. It prints a combined
-summary. A developer runs one command and reads one result.
+`run_tests.sh` runs two sequential stages and prints a combined summary (including `git rev-parse --short HEAD` and dirty status):
 
 ```text
   run_tests.sh
        |
-  +----+----+----+
-  |    |    |
-pytest vitest link check
-  |    |    |
-  +----+----+----+
+  +----+----+
+  |         |
+pytest    vitest
+(backend  (frontend
++ static)  helpers)
+  |         |
+  +----+----+
        |
-  combined exit code
+  first non-zero exit (if any)
 ```
 
-The stages are sequential rather than parallel on purpose. The total runtime is
-a few seconds, and a single combined summary is worth more than a few seconds
-of wall-clock saving. CI can parallelise the stages later without changing
-the entry point.
+Stage 1 (`pytest` from `backend/`) executes all backend unit, HTTP, Compose-split, and plugin-link tests. Stage 2 (`npm test` from `app/`, invoking `vitest run`) executes frontend unit tests. `run_tests.sh` does not `set -e` around stage calls so both stages always run and report; it exits with the first non-zero status in run order.
 
-### The backend suite: real app, injected seams
+### The backend suite: real app, isolated seams
 
-The Flask application already exposes an app factory,
-`create_app(db_path: str | None = None)`, in `backend/sdcodex/__init__.py`. It
-accepts a database path, which is the seam the suite needs: each test session
-creates a temporary SQLite file and gets an isolated application instance with
-no shared state and no risk of touching `backend/data/sdcodex.db`.
+`create_app(db_path: str | None = None)` (`backend/sdcodex/__init__.py:120`) is **not** side-effect-free on its own:
 
-HTTP handlers are exercised through Flask's `test_client()`. The request path
-is the real one — the same blueprints, the same decorators, the same
-`after_request` security-header hook — so a test that asserts a
-`Cache-Control: no-store` header on `/api/settings` is asserting against the
-behaviour a deployed client sees.
+*   `SQLALCHEMY_DATABASE_URI` (`__init__.py:134–136`) unconditionally prefers `DATABASE_URL` over `db_path`, while `db_path` still steers where `.secret_key` is written (`__init__.py:122–125`).
+*   `load_plugins(app)` (`__init__.py:232`) loads plugins from `PLUGINS_DIR` / `SDCODEX_ROOT`.
+*   `start_plugin_probe()` (`__init__.py:236`) spawns a background thread running `git ls-remote` via `updater._git()`.
+*   `rebuilder._rlog()` (`rebuilder.py:305–312`) appends to `<root_dir()>/.rebuild.log`.
 
-The rebuild logic needs two different levels of testing, and the distinction
-matters:
+To guarantee zero writes to the core checkout and zero network/plugin side effects:
 
-**Pure functions are called directly.** `rebuilder._interp(value, env)` takes a
-string and an environment dictionary and returns a string. It has no I/O, so
-the suite calls it directly and asserts on the return value. This is where the
-innermost-first nested-default resolution is pinned, including the case that
-previously broke: a nested default such as
-`${SDCODEX_PORT:-${PORT:-5000}}` must resolve to the innermost default, and
-must never leave a stray `}` in the output.
+*   An `env` fixture (applied before `app`) creates a `tmp_path` directory and sets `SDCODEX_ROOT`, `PLUGINS_DIR` (empty temp dir), `DATABASE_URL=sqlite:///<same_db_file>`, `SECRET_KEY`, and `DOCKER_HOST=unix:///nonexistent`.
+*   The `app` fixture passes the identical `db_file` to `create_app(db_path=str(db_file))`, monkeypatches `updater.start_plugin_probe` to a no-op, and yields `(app, app.test_client())` (sharing one client per test so session cookies persist).
+*   A `no_network` autouse fixture uses `pytest-socket` (`--disable-socket --allow-hosts=127.0.0.1,::1`) and patches `requests.Session.request` (which intercepts `requests.get` via `requests.api.request`) and `updater._git` / `subprocess.run` for `git` or `docker` commands.
 
-**Port resolution is called with constructed inputs.**
-`_resolve_ports(port_specs, live_port, startup_env, file_env, env_mtime,
-started_at)` already accepts every input it needs as parameters — the port
-specs, the live binding, the startup environment, the file environment, and
-the two timestamps that establish "was this edited after the container
-started". This is the decisive fact for the design: **the nine scenarios can
-be executed without a Docker daemon and without refactoring production code.**
-The suite constructs the inputs for each scenario and asserts on the returned
-mapping.
+#### `_interp(value, env)` specification
 
-The Docker-dependent half of the rebuild — `_rebuild_container()`, the blue-green
-swap, the sibling lifecycle — is not unit tested. It requires a daemon and it
-mutates live containers. It is covered by the manual procedure that already
-exists in `MEMORY.md`, and CUJ 5 asserts that the automated suite never enters
-that territory.
+`rebuilder._interp(value: str, env: dict[str, str]) -> str` (`rebuilder.py:127–149`) loops up to **10 passes** resolving `${VAR:-default}`, `${VAR}`, and bare `$VAR`:
 
-**The Docker SDK client is stubbed at one seam.** `rebuilder._docker_client()`
-is the single function that constructs the Docker SDK client. The suite
-replaces it with a fake object exposing only the calls the code under test
-makes. This is the whole of the "Docker stubbing depth" answer: the client is
-stubbed, the container-inspection logic is exercised against fake container
-objects, and nothing touches a real daemon.
+*   Plain strings pass through unchanged.
+*   `${VAR}` resolves from `env` or `""` if undefined.
+*   `${A:-${B:-5000}}` resolves innermost-first (`5000` when both unset; `A` when `A` is set), leaving no stray `}`.
+*   `$VAR` bare syntax resolves from `env`.
+*   Variable names exclude `$`, `{`, `}`, `:` (`[^${}:]+`): `${A$B}` is not substituted, whereas in `${A${B}}` the inner `${B}` substitutes first.
+*   Reference cycles (`A=${B}`, `B=${A}`) terminate after 10 passes without infinite looping.
+
+#### `_resolve_ports(...)` specification: 4 tiers and 9 scenarios
+
+`rebuilder._resolve_ports(port_specs, live_port, startup_env, file_env, env_mtime=None, started_at=None)` (`rebuilder.py:608–652`) implements four precedence tiers:
+
+1.  **Tier 1:** Compose-derived `wanted` (discarding `live_port`) *only* when `compose_port is not None`, `file_port != startup_port` (both non-None), and `env_mtime > started_at`.
+2.  **Tier 2:** `live_port` (preserving the running container's host port).
+3.  **Tier 3:** `compose_port` (when `live_port is None` and `compose_port is not None`).
+4.  **Tier 4:** `5000` default.
+
+All `port_specs` inputs are **post-`_interp`** strings (e.g. `["5000:5000"]`):
+
+| # | Scenario | `port_specs` | `live_port` | `startup_env` | `file_env` | `env_mtime` / `started_at` | Expected `5000/tcp` |
+|---|---|---|---|---|---|---|---|
+| 1 | Post-start `.env` edit | `["8080:5000"]` | `5000` | `{"PORT": "5000"}` | `{"PORT": "8080"}` | `200 > 100` | `8080` |
+| 2 | Stale `.env` shell run | `["5000:5000"]` | `7000` | `{"PORT": "5000"}` | `{"PORT": "5000"}` | `50 < 100` | `7000` |
+| 3 | Consistent custom port | `["7000:5000"]` | `7000` | `{"PORT": "7000"}` | `{"PORT": "7000"}` | `50 < 100` | `7000` |
+| 4 | Default (no live, no spec) | `[]` | `None` | `{}` | `{}` | `None / None` | `5000` |
+| 5 | Manual `docker run -p` | `[]` | `9000` | `{}` | `{}` | `None / None` | `9000` |
+| 6 | Missing `.env` (`file_env={}`) | `["5000:5000"]` | `7000` | `{"PORT": "7000"}` | `{}` | `None / 100` | `7000` |
+| 7 | Garbage `port_specs` (`_port_map` fails) | `["bad:spec:x"]` | `7000` | `{}` | `{}` | `None / None` | `7000` |
+| 8 | Missing self-lookup (`live_port=None`) | `["6000:5000"]` | `None` | `{}` | `{}` | `None / None` | `6000` |
+| 9 | Port-preserving plugin rewrite | `["7000:5000"]` | `7000` | `{"PORT": "7000"}` | `{"PORT": "7000"}` | `200 > 100` | `7000` |
+
+**Structural invariants:** The returned dict always contains `"5000/tcp"`, and `live_port` is preserved on every path *except* the affirmative post-start `.env` edit branch (including when `.env` is affirmatively edited back to `5000` while `live_port` is `5001`).
 
 ### The frontend suite: pure functions only, no DOM
 
-The frontend targets are chosen for the same reason the backend targets are
-chosen — they are where silent regressions have originated:
+Targets are pure exported functions in `app/src/`:
 
-*   `lib/categories.ts` maps Civitai API model types to folder categories
-    (`TextualInversion` to `Embedding`, and so on). A wrong mapping puts a
-    model in the wrong Library section, silently.
-*   The `baseModelFromPath` fallback chain in `lib/scan.ts` resolves a base
-    model from a sidecar, then a safetensors header, then folder and filename
-    tokens, in that order. Each fallback has its own failure mode.
-*   `lib/backend.ts` implements backend-first with a localStorage fallback.
-    The fallback path is the one that runs when the backend is unreachable,
-    which is exactly the path that is least exercised.
-*   `components/fanIcon.tsx` maps Material and Font Awesome names to glyphs and
-    falls back to a plugin initial for anything unrecognised.
+*   `lib/categories.ts`: Civitai API type → folder category mapping (`TextualInversion` → `Embedding`, etc.), pass-through for folder categories, `Other` fallback, and accent color lookup.
+*   `lib/scan.ts`: `baseModelFromPath(path)` (pure path-token matcher) and `baseModelFromMetadata(meta)` (safetensors `__metadata__` key matcher). Note: `resolveRecordBaseModel` orchestration is `async` and bound to IndexedDB / `FileSystemDirectoryHandle`, so it is out of scope.
+*   `lib/backend.ts`: `fetch`-stubbed health probe, `backend unreachable` error propagation, and negative probe caching (`NEGATIVE_TTL_MS = 2_000`).
+*   `components/fanIcon.tsx`: Either extract and export pure `resolveIcon(icon, name)` (1-file minimal seam) or verify via manual checks.
 
-These are functions with inputs and outputs. They need no renderer and no DOM,
-so the frontend suite runs under Node's own test runner if Vitest is judged
-unacceptable, or under Vitest if it is preferred. The brief left this open;
-the architecture does not depend on the answer, and only the `package.json`
-script line differs between the two.
+### Static checks: Compose split and plugin page links
 
-### The Compose split and plugin page links: static assertions, no app needed
-
-Two of the five user journeys need no running application at all.
-
-**The Compose split** is a static assertion over two files. The test reads
-`docker-compose.yml` and `docker-compose.override.yml` and asserts three
-things: the core file contains no `--- PLUGIN VOLUMES START ---` marker, the
-override file does contain that marker, and the marker-delimited section of the
-override parses as valid YAML. Asserting on the markers rather than on the
-full file contents is what keeps the test from failing every time a plugin
-legitimately changes its volume list.
-
-**Plugin page links** are a static scan of the plugin `pages/` directories. For
-every `.html` file under `plugins/<id>/pages/`, every internal `href` that
-points at another page is checked against the rule that internal page links
-must use the full routed form `/api/plugins/<plugin-id>/page/<page-slug>`.
-A relative link such as `tasks.html` is a finding, and the failure message
-names the file and the offending link.
-
-This check is what catches the defect recorded in the project record, where a
-relative link resolved as an invalid page slug and rendered a missing-page
-screen instead of erroring. It is also cheap: a directory walk and a regex.
-
-### What is not being built
-
-*   No Docker-based integration environment. The daemon requirement collides
-    with the untouched-deployment rule.
-*   No browser-based end-to-end suite.
-*   No refactoring of production code to add injection points. The seams that
-    the suite needs — `create_app(db_path)`, `_resolve_ports(...)`,
-    `_interp(value, env)` — already exist.
-*   No coverage percentage gate on the first release.
-*   No test suites inside the plugin repositories yet. The plugin page link
-    check reaches into them from `testing/`, which is a compromise: the plugin
-    repositories have their own release cycles and may eventually own their
-    own suites.
+*   **Compose split (`test_compose_split.py`):** Imports `VOL_START`, `ENV_START`, and `OVERRIDE_SKELETON` from `updater`. Checks `git diff --quiet -- docker-compose.yml` (or skips if intentionally dirty), skips loudly if `docker-compose.override.yml` is absent on a fresh clone (while also testing `apply_volume_config` on a `tmp_path` copy), parses the full override as valid YAML, and verifies `# [<plugin-id>]` lines appear only between `VOL_START`/`ENV_START` and the following `    environment:` / EOF boundary.
+*   **Plugin page links (`test_plugin_page_links.py`):** Walks installed plugins under `plugins/<id>/pages/` (skipping loudly via `pytest.skip` if `plugins/` contains only `.gitkeep`), parses HTML with `html.parser` checking `href` and `src` against `api_v1._PAGE_RE` (`/api/plugins/<plugin-id>/page/<page-slug>`, allowing `?query` and `#fragment`), and verifies `plugin.json` `nav_items[].page` entries exist as `.html` files.
 
 ## Alternatives Considered
 
-### Alternative A: Docker-based integration tests
-
-*   **Pros**: Exercises the real container, the real Compose resolution and the
-    real port bindings — the exact layer where the recorded rebuild flaw lived.
-    A container-swap regression cannot hide from it.
-*   **Cons**: Requires a Docker daemon in CI. The natural implementation is to
-    run Compose against the test deployment directory and image, which the
-    project rules forbid. Every test would also pay container startup, so the
-    suite would be minutes rather than seconds, and a failure would be
-    ambiguous between "the code is wrong" and "the daemon is unhappy".
-*   **Reason for Rejection**: Rejected by author: the daemon requirement and
-    the collision with the untouchable test deployment outweigh the fidelity
-    gain. The behaviours that actually broke — nested Compose interpolation and
-    port precedence — are pure functions or pure-parameter functions, and are
-    reachable without a daemon.
-
-### Alternative B: Put the suite in the core repository instead of `testing/`
-
-*   **Pros**: Tests travel with the code they test. A contributor who clones
-    the core repository gets the suite automatically and cannot forget to run
-    it. CI on the core repository would run tests on every push with no
-    cross-repository wiring.
-*   **Cons**: Directly contradicts two standing project rules. The core
-    repository does not vendor the test deployment, and the test deployment
-    directory must never be edited. Committing a suite into core creates
-    pressure to eventually merge the two, which is the arrangement the rules
-    exist to prevent. It also puts test dependencies — `pytest`, a frontend
-    runner — into the core runtime environment, where
-    `backend/requirements.txt` is deliberately runtime-only.
-*   **Reason for Rejection**: Rejected by author: the sibling-repository
-    convention and the never-edit-the-test-deployment rule both point away from
-    core, and keeping test dependencies out of the runtime manifest is worth
-    the cross-repository wiring.
-
-### Alternative C: Refactor production code for testability first
-
-*   **Pros**: Would allow the Docker-dependent rebuild path to be tested
-    directly rather than through a stubbed client. Dependency injection
-    throughout is the textbook position, and it removes the need for the
-    `_docker_client()` monkeypatch.
-*   **Cons**: Touches code that has already failed once in production, during
-    the period when the project record shows the system is being stabilised.
-    `rebuilder.py` is 686 lines of interleaved I/O and decision logic; a
-    refactor pass over it is a large diff with its own regression surface,
-    delivered before any test exists to catch that regression.
-*   **Reason for Rejection**: Rejected by author: the seams the suite needs
-    already exist — `create_app(db_path)`, `_resolve_ports(...)`,
-    `_interp(value, env)`. Refactoring production code before the suite exists
-    trades a testable system for an untestable refactor.
-
-### Alternative D: Frontend end-to-end tests with a headless browser
-
-*   **Pros**: Would cover the sidebar hover-expand and pin behaviour, the
-    radial fan layout, the grid responsiveness across breakpoints, and the
-    blocking auth gate as a user experiences them. These are exactly the
-    behaviours that are hard to assert without a renderer.
-*   **Cons**: Adds a browser download and a browser process per run. Playwright
-    in particular pulls a large browser payload into an environment that
-    currently installs only `npm ci` for the frontend build. The flaky-surface
-    cost is high: the grid breakpoints, the hover transitions and the pin
-    behaviour are all timing-sensitive.
-*   **Reason for Rejection**: Rejected by author: the highest-value frontend
-    targets — the type mapping, the base-model fallback chain, the
-    backend-first fallback, the glyph fallback — are pure functions that a
-    headless browser would exercise more expensively and less precisely. A
-    browser suite is a reasonable later addition, not a first one.
-
-### Alternative E: A single Python suite that tests the frontend by proxy
-
-*   **Pros**: One runner, one CI job, one language for the whole project. No
-    Node toolchain in the test path, and no `package.json` change in
-    `testing/app/`.
-*   **Cons**: The frontend code is TypeScript. A Python suite would either
-    re-implement the functions it claims to test — in which case it tests
-    nothing — or shell out to a Node process to execute them, which is the
-    two-runner design with extra steps and less clarity. The type mapping in
-    `lib/categories.ts` is the clearest case: re-implementing it in Python
-    proves the Python copy is consistent, not that the shipped TypeScript is.
-*   **Reason for Rejection**: Rejected by author: the frontend targets must
-    execute the shipped TypeScript, so Node has to be in the loop. The only
-    real question is which Node test runner, and the architecture is the same
-    either way.
+*   **Alternative A: Disposable Docker Compose integration project.** Running a throwaway `sdcodex-test` Compose project with randomized ports/volumes would exercise `swap_helper.py` end-to-end, but adds daemon startup latency (`> 30 s` per run) and CI runner complexity. Deferred as a future smoke test.
+*   **Alternative B: Placing the suite in the `testing/` checkout.** Rejected because `AGENTS.md` forbids modifying `testing/`, `testing/` is at an independent Git revision (risking false-green tests against stale code), and adding `.test.ts` + `devDependencies` to `testing/app/` would interfere with `testing/Dockerfile`'s `npm ci` and `tsc -b`.
+*   **Alternative C: Refactoring `rebuilder.py` (686 lines) before adding tests.** Rejected because refactoring complex I/O and state logic without existing regression tests risks introducing new bugs.
+*   **Alternative D: Headless browser E2E suite (Playwright).** Deferred; pure-function and Flask `test_client()` tests cover the highest-risk logic in `< 15 s` without browser binaries.
+*   **Alternative E: Single Python suite testing frontend by proxy.** Rejected because it cannot type-check or execute the shipped TypeScript modules.
 
 ## Non-Functional Requirements
 
 ### Security and privacy
 
-The suite reads the core tree and writes only inside `testing/`. It must never
-write to the core checkout, the test deployment directory, or the Docker
-daemon.
-
-Two specific exposures need care. The backend suite imports production modules
-that read environment variables, including `DATABASE_URL` and `SECRET_KEY`;
-the suite must pin these to temporary values so a developer's shell environment
-cannot redirect a test at a real database. The frontend suite imports modules
-that read `localStorage` and `indexedDB`; those need fakes rather than a
-browser.
-
-No test fixture may contain a real credential. The project record notes a
-GitHub token is stored in the database and in `.env`, so any fixture that
-constructs settings rows must use an obviously fake token.
+*   All database, secret-key, and log writes are redirected to pytest `tmp_path` via `DATABASE_URL`, `SECRET_KEY`, `SDCODEX_ROOT`, and `PLUGINS_DIR`.
+*   No fixture may read `.env` or production SQLite files; test tokens use hardcoded obviously-fake constants (e.g. `"fake-token-for-test"`).
+*   `pytest-socket` blocks all outbound network connections while permitting `127.0.0.1` / `::1` for Flask's `test_client()`.
 
 ### Runtime and cost
 
-The suite must complete in seconds. That is a design constraint, not an
-optimisation target: a suite developers wait on is a suite developers skip.
-This is the reason for excluding the browser suite and the Docker environment,
-and the reason the stages run sequentially rather than attempting more
-parallelism than the runtime allows.
+*   Total local runtime for `bash run_tests.sh` target: **`< 15 s`** (`pytest` + `vitest run`).
+*   Zero network calls; zero Docker daemon calls.
 
-The suite must not require network access. The backend has a Civitai client
-and a GitHub token path; tests that reached either would be slow and
-unreliable. Every network call must be stubbed.
+## Risks & Mitigations
 
-### Rollout
-
-The suite ships in the `testing/` repository and is additive. It changes no
-production file and no deployment artefact.
-
-The `testing/app/package.json` change — adding a `test` script — is the only
-modification to a file that mirrors a core file. It must be mirrored back to
-core's `app/package.json` only if the project decides core should also expose
-the script; the suite itself does not require it to.
-
-The first release carries no coverage gate. A percentage floor applied to a
-suite that starts at a low number is a number that gets ignored or waived,
-which teaches the team that the gate does not mean anything. The measurement
-is collected and reported so the team can see where the gaps are, and the
-threshold is set later against a real baseline.
+| Risk | Impact | Mitigation |
+|---|---|---|
+| `create_app()` loads live plugins or spawns `git ls-remote` probe thread | Network leak / `sys.modules` blueprint collision | `env` fixture sets empty `PLUGINS_DIR` and `SDCODEX_ROOT` in `tmp_path`; `start_plugin_probe` is monkeypatched to a no-op. |
+| `DATABASE_URL` in developer shell overrides `db_path` | Tests write to real DB | `env` fixture explicitly sets `DATABASE_URL=sqlite:///<tmp_db>` before `create_app()` and asserts URI is under `tmp_path`. |
+| `rebuilder._rlog()` writes `.rebuild.log` to repo root | Dirty working tree | `SDCODEX_ROOT` in `env` fixture points to `tmp_path`. |
+| Accidental Docker CLI or SDK call | Could touch `testing/` container | `DOCKER_HOST=unix:///nonexistent` in `env` + `subprocess.run` guard blocking `docker` and `git` commands. |
+| Vacuous pass on fresh clone (`plugins/` empty or no `docker-compose.override.yml`) | False green | Explicit `pytest.skip` with clear reason when `plugins/` has no installed plugins or override is absent, paired with `tmp_path` unit tests of `apply_volume_config`. |
 
 ## Additional Resources
 
-*   `MEMORY.md` — the project's accumulated record: the rebuild self-kill
-    incident, the port precedence tiers, the Compose split convention, the
-    plugin page routing rule, the release workflow, and the constraint that the
-    test deployment must never be modified.
-*   `AGENTS.md` — the standing project instructions, including the
-    never-modify-the-test-environment rule and the post-task commit
-    convention.
-*   `DESIGN.md` — the design token source. Not directly relevant to a test
-    suite, but it establishes that the project treats visual consistency as a
-    hard constraint, which is the standard the suite's UI-adjacent assertions
-    would have to meet if the browser suite is added later.
-*   `backend/sdcodex/rebuilder.py` — the module under test for ports and
-    interpolation.
-*   `backend/sdcodex/__init__.py` — the app factory seam.
-*   `testing/AGENTS.md` — the sibling repository's own instructions, which the
-    suite must follow.
+*   `MEMORY.md` — Project record (rebuild history, 4-tier port precedence, Compose split convention, plugin routing rules).
+*   `AGENTS.md` — Standing rules (untouched `testing/` deployment, post-task commit/push workflow).
+*   `backend/sdcodex/rebuilder.py` — `_interp()` and `_resolve_ports()`.
+*   `backend/sdcodex/__init__.py` — `create_app()` and security headers.
+*   `backend/sdcodex/api_v1.py` — HTTP routes and `_PAGE_RE`.
 
-## Future Improvements
+## Future Improvements (Deferred Alternatives)
 
-*   **Browser-level UI coverage.** Once the pure-function frontend suite is in
-    place, a small headless suite for the sidebar hover-expand and pin
-    behaviour, and for the grid breakpoints at each Tailwind viewport, would
-    close the remaining frontend gap.
-*   **Plugin-owned suites.** The plugin repositories have their own release
-    cycles and would be better served by suites they own. The page-link check
-    in `testing/` is a stopgap.
-*   **Coverage baseline and threshold.** Collect coverage from the first
-    release, then set a floor against the real number rather than an
-    aspirational one.
-*   **A rebuild smoke test against a disposable daemon.** Not the real
-    deployment, but a throwaway Compose project in a temporary directory,
-    which would satisfy the fidelity goal of Alternative A without touching
-    anything the rules protect.
-*   **Property-based testing of the port precedence.** `_resolve_ports()` has
-    four tiers and five inputs. A property-based test could generate input
-    combinations and assert the invariants — that the returned mapping always
-    has a `5000/tcp` entry, that a live port is never silently replaced by a
-    default — rather than pinning nine named scenarios.
+*   **Disposable Docker smoke test** (deferred Alternative A): Throwaway Compose project in `tmp_path` to exercise `swap_helper.py`.
+*   **Headless browser UI checks** (deferred Alternative D): Playwright tests for sidebar hover/pin, radial fan, and Tailwind grid breakpoints.
+*   **Coverage baseline & threshold:** Add `pytest-cov` once the baseline is measured.
+*   **Plugin-owned suites:** Move page-link and backend tests into each plugin repository.
 
 --------------------------------------------------------------------------------
 
 ## Detailed Implementation Plan
 
-Every file below lives in the `testing/` sibling repository. No file in the
-core checkout is created, modified or deleted by this plan, with one exception
-noted in item 12.
+All files live in the **core checkout**. No file in `testing/` is created, modified, or deleted.
 
-### Target Files to Create/Modify
+### Bootstrap & Environment Preconditions
 
-#### 1. `testing/run_tests.sh` (Create)
+*   **Backend:** `python3 -m venv backend/.venv && backend/.venv/bin/pip install -r backend/requirements.txt -r backend/requirements-test.txt`
+*   **Frontend:** `cd app && npm ci`
 
-*   **Type / Scope**: Shell entry point, the only command a developer runs.
-*   **Proposed Changes**: Resolve the repository root from the script's own
-    location. Run the backend suite, then the frontend suite, then the plugin
-    page-link check, capturing each stage's exit status. Print a combined
-    summary naming the failing stage and its output. Exit with the first
-    non-zero status. Accept `--backend-only`, `--frontend-only` and
-    `--plugin-only` flags so a developer can run one stage while iterating.
-    Do not `set -e` around the stage calls — the script must run every stage
-    and report all failures, not stop at the first.
+### Phase P0: Harness, Isolation & Smoke Check
 
-#### 2. `testing/backend/requirements-test.txt` (Create)
+*   **`backend/requirements-test.txt` (Create):** Pin `pytest==8.3.4` and `pytest-socket==0.7.0`.
+*   **`backend/pytest.ini` (Create):** Set `pythonpath = .` and `testpaths = tests`, with `--disable-socket --allow-hosts=127.0.0.1,::1` in `addopts`.
+*   **`backend/conftest.py` (Create):**
+    *   `env` fixture (sets `SDCODEX_ROOT`, `PLUGINS_DIR` to empty `tmp_path`, `DATABASE_URL=sqlite:///<tmp_db>`, `SECRET_KEY="test-secret"`, `DOCKER_HOST="unix:///nonexistent"`).
+    *   `app_client` fixture (depends on `env`, monkeypatches `updater.start_plugin_probe`, calls `create_app(db_path=str(tmp_db))`, yields `(app, app.test_client())`).
+    *   `no_network` autouse fixture (patches `requests.Session.request`, blocks `subprocess.run` calls to `git`/`docker`).
+*   **`backend/tests/test_smoke_isolation.py` (Create):** Assert `Path(sdcodex.__file__).is_relative_to(CORE_ROOT)` and `app.config["SQLALCHEMY_DATABASE_URI"]` points under `tmp_path`.
+*   **`run_tests.sh` (Create):** Resolve `CORE_ROOT` from script location, print `git rev-parse --short HEAD` + dirty status, run `backend/.venv/bin/pytest` in `backend/` and `npm test` in `app/` (no `set -e` around stages), print summary, exit with first non-zero status.
+*   **Verify P0:** `bash run_tests.sh` (backend stage green).
 
-*   **Type / Scope**: Python test dependencies, pinned.
-*   **Proposed Changes**: `pytest` and `pytest-cov`, pinned to exact versions.
-    The production dependencies are read from the core
-    `backend/requirements.txt` at run time rather than duplicated here, so the
-    suite cannot drift from the runtime it tests.
+### Phase P1: Backend Pure/Parameterized Logic
 
-#### 3. `testing/backend/conftest.py` (Create)
+*   **`backend/tests/test_rebuilder_interp.py` (Create):** Parametrized tests for `rebuilder._interp(value, env)` covering plain strings, `${VAR}`, `${A:-${B:-5000}}` innermost-first, `$VAR`, `:` / `$` / `{` / `}` exclusions (`${A$B}` vs `${A${B}}`), and 10-pass cycle termination.
+*   **`backend/tests/test_rebuilder_ports.py` (Create):** Parametrized tests for `rebuilder._resolve_ports(...)` covering all 9 scenarios in the table above using post-`_interp` `port_specs` and the structural invariants. No `_docker_client` mock needed.
+*   **Verify P1:** `backend/.venv/bin/pytest backend/tests/test_rebuilder_*.py` green.
 
-*   **Type / Scope**: Shared pytest fixtures.
-*   **Proposed Changes**:
-    *   A `core_root` fixture resolving the path to the core checkout, taken
-        from the `SDCODEX_CORE_ROOT` environment variable with a
-        sibling-relative default of `../`. This is the fixture that makes the
-        suite test the core tree rather than the stale `testing/` tree — the
-        two are separate working trees of the same repository and only one of
-        them is current. The fixture must fail with a clear message when the
-        resolved path does not contain `backend/sdcodex/__init__.py`, rather
-        than silently falling back to `testing/`.
-    *   A `sys.path` fixture that inserts the **core** `backend/` directory so
-        `import sdcodex` resolves to the real production package, not to the
-        copy inside `testing/backend/`.
-    *   A `frontend_root` fixture resolving the core `app/` directory, for the
-        frontend stage to import from.
-    *   An `app` fixture calling `create_app(db_path=<tempfile>)`, yielding the
-        Flask app and its `test_client()`, and tearing down the database
-        connection afterwards. The temp path must be inside a pytest
-        `tmp_path`, never inside the core tree.
-    *   An `env` fixture that sets `DATABASE_URL` to the temp database and
-        `SECRET_KEY` to a fixed test value, restoring the previous environment
-        afterwards. This is what stops a developer's shell environment from
-        redirecting a test at a real database.
-    *   A `no_network` autouse fixture that replaces `requests.Session.request`
-        and `socket.socket` with a raising stub, so any test that accidentally
-        reaches the network fails loudly instead of silently depending on
-        Civitai or GitHub being reachable.
+### Phase P2: Backend HTTP Handlers
 
-#### 4. `testing/backend/tests/test_rebuilder_interp.py` (Create)
+*   **`backend/tests/test_api_health.py` (Create):**
+    *   `GET /api/health` → 200, `{"ok": True, "app": "sdcodex", "backend": True, "version": ...}`.
+    *   Security headers on all responses: `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
+    *   `Cache-Control: no-store` on `/api/auth`, `/api/profile`, `/api/mcp`, `/api/settings`, `/api/oidc`; absent on `/api/health`.
+    *   `GET /api/settings` anonymous → 401 `{"error": "unauthorized"}`.
+    *   `POST /api/auth/bootstrap` creates first admin user; second call → 403 `"users already exist"`.
+    *   `POST /api/auth/login` sets `sdcodex_session` cookie; `GET /api/settings` succeeds.
+    *   `GET /api/mcp/settings` → 401 anonymous, 403 for non-admin user (created directly via `db.session` + `auth.hash_password` + `auth.create_session` cookie).
+*   **Verify P2:** `backend/.venv/bin/pytest backend/tests/test_api_health.py` green.
 
-*   **Type / Scope**: Unit tests for Compose variable interpolation.
-*   **Proposed Changes**: Parametrised cases against `rebuilder._interp`:
-    *   A plain value with no `${}` reference passes through unchanged.
-    *   A single reference resolves from the supplied environment.
-    *   A nested default `${A:-${B:-5000}}` resolves innermost-first, and the
-        result contains no stray `}` — the regression that broke every rebuild
-        port mapping.
-    *   A nested default where the outer variable is set yields the outer value.
-    *   A reference to an undefined variable with no default resolves to the
-        empty string.
-    *   A reference cycle terminates rather than looping, bounded by the
-        implementation's maximum pass count.
-    *   A variable name containing `$`, `{` or `}` is not substituted.
+### Phase P3: Static & Contract Checks
 
-#### 5. `testing/backend/tests/test_rebuilder_ports.py` (Create)
+*   **`backend/tests/test_compose_split.py` (Create):** Import `VOL_START`, `ENV_START`, `OVERRIDE_SKELETON` from `updater`. Test `apply_volume_config` on `tmp_path` + validate live `docker-compose.override.yml` if present (skip loudly if absent). Assert whole-file YAML validity and `# [<plugin-id>]` placement.
+*   **`backend/tests/test_plugin_page_links.py` (Create):** Skip loudly if no plugins installed under `plugins/`; otherwise parse `.html` files with `html.parser`, validate `href`/`src` against `api_v1._PAGE_RE` (allowing `?query`/`#fragment`), and check `plugin.json` `nav_items[].page` parity.
+*   **Verify P3:** `backend/.venv/bin/pytest backend/tests/` green.
 
-*   **Type / Scope**: Unit tests for host-port precedence.
-*   **Proposed Changes**: Parametrised cases against
-    `rebuilder._resolve_ports(port_specs, live_port, startup_env, file_env,
-    env_mtime, started_at)`, covering the nine documented scenarios:
-    post-start `.env` edit, stale-`.env` shell run, consistent custom port,
-    the default, a manual `docker run -p`, a missing `.env`, a garbage `.env`,
-    a missing self-lookup, and a port-preserving plugin rewrite. Each case
-    asserts the returned mapping's `5000/tcp` entry. Two further assertions
-    are structural: the returned mapping always contains a `5000/tcp` key, and
-    a live port is never replaced by `5000` when a live binding was supplied.
-    `_docker_client` is monkeypatched to a fake so no daemon is contacted.
+### Phase P4: Frontend Suite & CI
 
-#### 6. `testing/backend/tests/test_api_health.py` (Create)
+*   **`app/package.json` & `app/package-lock.json` (Modify):** Add `"test": "vitest run"` and pin `"vitest": "3.1.1"` in `devDependencies`.
+*   **`app/vitest.config.ts` (Create) & `app/tsconfig.app.json` (Modify):** Configure Vitest (`environment: 'node'`) and exclude `src/**/*.test.ts` from `tsconfig.app.json` so `npm run build` (`tsc -b && vite build`) stays green.
+*   **`app/src/lib/categories.test.ts` (Create):** Test API-to-folder type mapping, pass-through, `Other` fallback, and accent color lookup.
+*   **`app/src/lib/scan.test.ts` (Create):** Test `baseModelFromPath` and `baseModelFromMetadata` (with `localStorage`/`indexedDB` stubbed before import if transitively referenced).
+*   **`app/src/lib/backend.test.ts` (Create):** Stub `fetch`; test health probe success, `backend unreachable` error, and `NEGATIVE_TTL_MS = 2_000` caching.
+*   **`app/src/components/fanIcon.test.ts` (Create) + `app/src/components/fanIcon.tsx` (Modify, optional):** Export pure `resolveIcon(icon, name)` helper and test alias/underscore/initial fallbacks.
+*   **`.github/workflows/test.yml` (Create):** Run `bash run_tests.sh` on push/PR to `main`.
+*   **Verify P4:** `cd app && npm run lint && npm run build && npm test`, then `bash run_tests.sh` from root.
 
-*   **Type / Scope**: HTTP handler tests through the Flask test client.
-*   **Proposed Changes**:
-    *   `GET /api/health` returns 200 with the expected JSON shape.
-    *   Every response carries `X-Content-Type-Options: nosniff`,
-        `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin` and the
-        `Permissions-Policy` header, matching the `after_request` hook.
-    *   A path under `/api/settings` returns `Cache-Control: no-store`, and a
-        path outside that set does not.
-    *   A protected route returns 401 with `{"error": "unauthorized"}` when no
-        session cookie is present.
-    *   `POST /api/auth/bootstrap` creates the first user, and a second call
-        returns 403 with `users already exist`.
-    *   `POST /api/auth/login` sets the session cookie; a subsequent protected
-        request with that cookie succeeds.
-    *   An admin-only route returns 403 for a non-admin and 401 for an
-        anonymous caller — the two cases are distinct and must not be conflated.
+### Manual Checks (Outside Automated Suite)
 
-#### 7. `testing/backend/tests/test_compose_split.py` (Create)
-
-*   **Type / Scope**: Static assertions over the Compose files.
-*   **Proposed Changes**: Read the core `docker-compose.yml` and
-    `docker-compose.override.yml`. Assert that the core file contains no
-    `--- PLUGIN VOLUMES START ---` marker, that the override file does, that
-    the marker-delimited region of the override parses as valid YAML, and that
-    the core file is byte-identical to its committed form. The last assertion
-    is what catches a runtime write into a tracked file.
-
-#### 8. `testing/backend/tests/test_plugin_page_links.py` (Create)
-
-*   **Type / Scope**: Static scan of plugin page HTML.
-*   **Proposed Changes**: Walk `plugins/<id>/pages/` in the core tree. For
-    every `.html` file, extract internal `href` values. A link that points at
-    another page must use the full routed form
-    `/api/plugins/<plugin-id>/page/<page-slug>`; a relative `.html` link is a
-    failure naming the file and the offending link. Links to external hosts
-    and to anchors are ignored.
-
-#### 9. `testing/app/package.json` (Modify)
-
-*   **Type / Scope**: Frontend test manifest.
-*   **Proposed Changes**: Add a `"test"` script. The script body is the only
-    line that differs between the Vitest and Node-native choices, so this file
-    is the single place where the open question about the frontend runner is
-    decided. Add the chosen runner to `devDependencies`, pinned. No existing
-    dependency, script or version changes.
-
-#### 10. `testing/app/src/lib/categories.test.ts` (Create)
-
-*   **Type / Scope**: Frontend unit test, API-to-folder type mapping.
-*   **Proposed Changes**: Assert that each Civitai API type maps to the
-    expected folder category, including `TextualInversion` to `Embedding`.
-    Assert that a folder category passes through unchanged, and that an
-    unknown type falls back to `Other`. Assert that the accent colour lookup
-    falls back from the type to the folder category. The import path must
-    resolve to the **core** `app/src/lib/categories.ts`, not to the copy in
-    `testing/app/src/lib/`.
-
-#### 11. `testing/app/src/lib/scan.test.ts` (Create)
-
-*   **Type / Scope**: Frontend unit test, base-model resolution chain.
-*   **Proposed Changes**: Assert the precedence order of
-    `baseModelFromPath`: the sidecar value wins, then the safetensors header,
-    then folder and filename tokens. Assert that an unreadable or
-    non-`.safetensors` file yields an empty base model rather than raising.
-    `localStorage` and `indexedDB` are replaced with fakes for the duration of
-    the test. The import path must resolve to the core `app/src/lib/scan.ts`.
-
-#### 12. `testing/app/src/lib/backend.test.ts` (Create)
-
-*   **Type / Scope**: Frontend unit test, backend-first fallback.
-*   **Proposed Changes**: Assert that a successful health probe is followed by
-    a real request, that a failed probe throws the `backend unreachable`
-    error rather than silently falling through, and that the negative probe
-    result is cached for the documented interval. `fetch` is replaced with a
-    stub; no real request is made. The import path must resolve to the core
-    `app/src/lib/backend.ts`.
-
-#### 13. `testing/app/src/components/fanIcon.test.ts` (Create)
-
-*   **Type / Scope**: Frontend unit test, glyph resolution fallback.
-*   **Proposed Changes**: Assert that a known Material name resolves through
-    the alias table, that an underscore form resolves to its hyphenated
-    equivalent, that a single-code-point value renders as that glyph, and that
-    an unrecognised name falls back to the first character of the plugin
-    name. The import path must resolve to the core
-    `app/src/components/fanIcon.tsx`.
-
-#### 14. `testing/AGENTS.md` (Modify)
-
-*   **Type / Scope**: Sibling repository instructions.
-*   **Proposed Changes**: Add a section describing the test suite: how to run
-    it, how the core checkout is resolved (`SDCODEX_CORE_ROOT`, defaulting to
-    the sibling directory), the rule that the suite reads the core tree as its
-    subject under test, the rule that it writes only inside `testing/` and
-    never into the deployed application tree, and the requirement that every
-    new test cites the production symbol it covers.
-
-### Placement Rules for the Suite's Own Files
-
-The plan above places the frontend test files under `testing/app/src/lib/` and
-`testing/app/src/components/`, which is where a colocated test convention
-would put them. That location is inside the deployed application tree, and the
-rule stated above forbids writing there.
-
-The resolution is that the frontend test files are **the only** additions to
-`testing/app/`, and they are inert with respect to the running deployment in
-two independent ways.
-
-First, the built frontend is served from `app/dist`, copied out of the build
-stage at `COPY --from=frontend /build/app/dist /srv/frontend`. A `.test.ts`
-file under `app/src/` is not imported by `main.tsx`, so it is never bundled
-into `dist/` and never served.
-
-Second, and more importantly, the deployed container does not run from
-`testing/app/` at all in a way that would include them: the image build
-copies `app/` wholesale and runs `npm run build`, which compiles only what
-`main.tsx` reaches. The Compose stack then mounts the whole repository at
-`/app` so in-UI `git pull` updates work — which means the deployed instance
-*does* see `app/src/`, but only as source on disk. A `.test.ts` file sitting
-in that tree is inert: it is not imported by the application and it is not
-served, because the served artifact is `dist/`.
-
-The backend test files sit under `testing/backend/tests/`, outside the
-`backend/sdcodex/` package that the application imports, so they are not
-importable by the running server.
-
-The one file that requires care is `testing/app/package.json`, because it is
-read by the image build at `COPY app/package.json app/package-lock.json
-./app/` followed by `npm ci`. Adding a `test` script is inert, since the build
-runs `npm run build`, not `npm test`. But adding a `devDependency` for the
-runner changes what `npm ci` installs, and the `npm ci` in the Dockerfile does
-not pass `--omit=dev`, so the runner's dependency tree would be installed
-into the production image.
-
-Two options resolve this, and the choice depends on the frontend runner
-question that is still open:
-
-*   If the runner is Vitest, it must be a `devDependency`, and the runner
-    will be installed in the production image. That is a real increase in
-    image size and attack surface, and it would need to be weighed against
-    the benefit. An alternative is to keep the runner out of
-    `package.json` entirely and invoke it through `npx` from the suite, which
-    resolves it at test time without touching the manifest.
-*   If the runner is Node's built-in test runner, there is nothing to add.
-    `node --test` needs no dependency at all, which removes the problem
-    outright.
-
-This is a consequence worth surfacing rather than deciding silently: the
-answer to the "which frontend runner" open question has a second-order effect
-on the production image, and the brief did not raise it. The suite's
-`package.json` change should be decided together with the runner choice, and
-the image build should be checked afterwards to confirm the built output and
-the installed dependency set are unchanged.
-
-### Verification Plan
-
-*   **Compilation/Build**: The suite must not require a build. The frontend
-    tests import TypeScript modules directly through the runner's transform,
-    so `npm run build` is not a prerequisite for running them.
-*   **Unit Tests**: `bash testing/run_tests.sh` from anywhere. Backend stage:
-    `pytest` from `testing/backend/`. Frontend stage: the `test` script from
-    `testing/app/`. Plugin stage: `pytest` from `testing/backend/`.
-*   **Static Analysis & Linting**: `npm run lint` in `testing/app/` must stay
-    clean after the test files are added. The backend stage has no linter
-    configured today; `python3 -m py_compile` over the test files is the
-    equivalent floor.
-*   **Test Coverage Requirement**: Coverage is collected and reported on the
-    first release, but no threshold blocks the merge. The threshold is set
-    later against the measured baseline.
-*   **E2E/Integration**: None. The suite is unit and static-assertion level by
-    design.
-
-### Manual Checks the Suite Cannot Replace
-
-Three behaviours remain outside the automated suite and are verified by hand
-against the test deployment, which the suite must never touch:
-
-*   The blue-green container swap and the `sdcodex-swap` helper container. This
-    needs a live daemon and mutates containers.
-*   The `docker compose` dev-stack path, which must continue to use
-    `sdcodex-dev` and the `sdcodex:dev` tag.
-*   The browser rendering of the sidebar hover-expand, the radial fan and the
-    responsive grids.
+*   **Blue-green container swap (`swap_helper.py`):** Trigger an update in the `testing/` UI → verify `sdcodex-swap` swaps containers and preserves port mapping.
+*   **Dev Compose stack:** Run `docker compose -f docker-compose.dev.yml up --build` → verify container `sdcodex-dev` and image `sdcodex:dev` are used without touching `sdcodex:latest`.
+*   **Browser UI layout:** Inspect sidebar hover-expand/pin, radial fan, and responsive card grids in a browser at Tailwind breakpoints.
 
 *Drafted with EGM*
