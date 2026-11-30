@@ -11,6 +11,51 @@
 - **Plugin System:** Install, update, and manage official and community plugins directly from GitHub repositories.
 
 ---
+
+## 🚀 Initial Docker setup
+
+Install Docker Engine, the Docker Compose v2 plugin, and OpenSSL; clone this
+repository, then run one of the initial-build scripts from the checkout:
+
+```bash
+git clone https://github.com/LainStable/SDCodex.git
+cd SDCodex
+./scripts/initial-build.sh
+```
+
+This builds and starts the standard CPU-capable installation. To use NVIDIA
+GPU acceleration for RemBG instead, install a working NVIDIA host driver and
+NVIDIA Container Toolkit, verify `nvidia-smi` succeeds, then run:
+
+```bash
+./scripts/initial-build-gpu.sh
+```
+
+The GPU script adds `docker-compose.gpu.yml`, which grants the container GPU
+device access. RemBG installs ONNX Runtime's GPU support and selects CUDA when
+the provider is available; otherwise its model session can use CPU. The host
+driver, container toolkit, and ONNX Runtime CUDA/cuDNN versions must be
+compatible. The RemBG status page reports CUDA as in use only after a loaded
+model session actually uses the CUDA provider.
+
+On first run, the scripts create `.env` from `.env.example` if needed and
+generate `SECRET_KEY` plus `SDCODEX_BOOTSTRAP_TOKEN`. Save the printed bootstrap
+token, open `http://localhost:5000`, and use it to create the first
+administrator. After setup, remove `SDCODEX_BOOTSTRAP_TOKEN` from `.env` and
+recreate the container with the same Compose files used for the build. For a
+CPU installation, run `docker compose -f docker-compose.yml up -d`; for NVIDIA,
+run `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d`.
+Include `docker-compose.override.yml` too if it exists and contains configured
+plugin mounts. Existing `.env` values are preserved.
+
+These scripts are for a fresh installation. They refuse to replace an existing
+`sdcodex` container or `sdcodex:latest` image; update an existing install from
+**Settings → Plugins & updates**. The in-app update process preserves GPU
+device access when the running container was initially started with GPU
+support.
+
+---
+
 ## 🧩 Plugin System
 
 SDCodex features an extensible plugin architecture. The core application provides Home, Models, and Library. All additional features are modular plugins that can be installed from within the app:

@@ -20,3 +20,7 @@ Prioritized source-review findings for SDCodex core and its checked-out plugin r
 - [ ] **Make plugin initialization deterministic.** `updater.load_plugins` retries any `TypeError` with a second signature, which can repeat side effects after partial initialization. Detect supported signatures before calling or standardize one initializer contract.
 - [ ] **Use shared login throttling for multi-worker deployments.** Current failed-login limits are in process memory and reset on restart; forwarded IPs are only safe when the proxy is explicitly trusted.
 - [ ] **Audit plugin APIs with a common authorization and resource-limit policy.** Focus on destructive file operations, expensive media jobs, arbitrary service probes, and intentionally public kiosk/standalone behavior.
+
+## Future
+
+- [ ] **Add AMD GPU support for RemBG.** Detect ROCm-capable hosts, expose the required AMD devices to the container, select the ONNX Runtime ROCm provider, and verify reporting and CPU fallback.
