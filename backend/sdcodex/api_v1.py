@@ -5,6 +5,7 @@ import re
 import threading
 import json
 import time
+import secrets
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode, urljoin, urlparse
 
@@ -160,6 +161,13 @@ def auth_bootstrap():
     if auth.rate_limited(key):
         return jsonify({"error": "too many attempts, try again later"}), 429
     data = request.get_json(force=True, silent=True) or {}
+    expected_token = (os.environ.get("SDCODEX_BOOTSTRAP_TOKEN") or "").strip()
+    supplied_token = request.headers.get("X-SDCodex-Bootstrap-Token", "")
+    if len(expected_token) < 32:
+        return jsonify({"error": "First-user setup is disabled. Configure SDCODEX_BOOTSTRAP_TOKEN with at least 32 characters, then retry."}), 503
+    if not isinstance(supplied_token, str) or not secrets.compare_digest(expected_token, supplied_token):
+        auth.record_failed(key)
+        return jsonify({"error": "Invalid setup token."}), 403
     username = (data.get("username") or "").strip()
     password = data.get("password") or ""
     display = (data.get("displayName") or "").strip() or username

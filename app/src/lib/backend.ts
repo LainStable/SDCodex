@@ -63,10 +63,12 @@ export async function apiPost<T>(
   path: string,
   body: unknown,
   timeoutMs: number = REQUEST_TIMEOUT_MS,
+  headers: Record<string, string> = {},
 ): Promise<T> {
   const res = await call(path, {
     method: 'POST',
     body: JSON.stringify(body ?? {}),
+    headers: { 'Content-Type': 'application/json', ...headers },
     signal: timeoutSignal(timeoutMs),
   });
   if (!res.ok) {

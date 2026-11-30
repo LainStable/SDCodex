@@ -436,6 +436,8 @@ export default function Library({
                           type: r.type,
                           modelId: r.modelId || undefined,
                           versionId: r.versionId || undefined,
+                          updateVersionId: up?.id,
+                          updateVersionName: up?.name,
                           rowId: r.id,
                           path: r.files?.model,
                         })
@@ -504,6 +506,8 @@ export default function Library({
                           path: `${s.dirPath}/${s.filename}`,
                           modelId: s.modelId || undefined,
                           versionId: s.versionId || undefined,
+                          updateVersionId: up?.id,
+                          updateVersionName: up?.name,
                           record:
                             s.modelId && s.versionId
                               ? { modelId: s.modelId, versionId: s.versionId }

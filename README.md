@@ -37,8 +37,12 @@ SDCodex features an extensible plugin architecture. The core application provide
 
 ## 🔐 Users & SSO (local auth + OpenID Connect)
 
-   * **Enable authentication** (a toggle). Until at least one user exists the app
-  will prompts for you to create a user that will have administrator rights ("bootstrap mode") so you can't lock yourself out.
+   * **First account setup** — before the first launch, configure
+  `SDCODEX_BOOTSTRAP_TOKEN` with a random value of at least 32 characters (in
+  `.env` for Docker, or in the shell environment when using `start.sh`). Enter
+  that value on the first-run screen to create the administrator, then remove
+  it from the environment and restart the app. Generate one with
+  `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`.
    * **Local users** — create username/password accounts. Passwords are hashed with
   scrypt (constant-time). Logging in issues an httpOnly session cookie
   (`sameSite=lax`, `Secure` only behind an HTTPS reverse proxy); the Civitai API

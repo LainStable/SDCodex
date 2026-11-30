@@ -7,23 +7,27 @@ Flow (Authorization Code + PKCE):
    server-side (10 min TTL), and return the IdP authorization URL.
 2. User signs in at the IdP and is redirected back to ``/auth/oidc/callback``.
 3. ``handle_callback(code, state)`` — validate+consume state, exchange the code
-   at the token endpoint with ``code_verifier``, decode the ID-token JWT payload,
-   enrich with the userinfo endpoint, map claims to a local user (get-or-create,
+   at the token endpoint with ``code_verifier``, verify the ID-token signature
+   and required claims using provider JWKS, enrich profile fields from userinfo,
+   map claims to a local user (get-or-create,
    linked to the provider), apply the admin claim, and hand back the user so the
    route can create a session.
 
-Pure stdlib + ``requests``; unit-testable with a mocked HTTP layer.
+Uses PyJWT for signature verification and ``requests`` for provider calls.
 """
 
 import base64
 import hashlib
-import json
 import logging
 import re
 import secrets
+import threading
 import time
+from urllib.parse import urlparse
 
+import jwt
 import requests
+from jwt import PyJWKClient
 
 from .models import OidcConfig, User
 from . import db
@@ -35,6 +39,13 @@ CALLBACK_TTL = 600  # state expiry (10 min)
 STATE_STORE = {}  # state -> {config_id, code_verifier, nonce, redirect_url, expires_at}
 
 _discovery_cache = {}
+_jwks_clients = {}
+_jwks_clients_lock = threading.Lock()
+
+_SUPPORTED_ID_TOKEN_ALGORITHMS = {
+    "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
+    "ES256", "ES384", "ES512", "EdDSA",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -95,16 +106,61 @@ def generate_pkce():
     return verifier, challenge
 
 
-def _decode_jwt_payload(token: str) -> dict:
-    parts = token.split(".")
-    if len(parts) != 3:
-        return {}
-    payload = parts[1]
-    payload += "=" * (-len(payload) % 4)
-    try:
-        return json.loads(base64.urlsafe_b64decode(payload).decode("utf-8"))
-    except Exception:
-        return {}
+def _jwks_client(jwks_uri: str) -> PyJWKClient:
+    """Reuse a bounded-time JWKS client per configured provider endpoint."""
+    with _jwks_clients_lock:
+        client = _jwks_clients.get(jwks_uri)
+        if client is None:
+            client = PyJWKClient(jwks_uri, cache_jwk_set=True, lifespan=3600, timeout=5)
+            _jwks_clients[jwks_uri] = client
+        return client
+
+
+def _verify_id_token(token: str, discovery: dict, config: OidcConfig, expected_nonce: str) -> dict:
+    """Verify the provider signature and the required OIDC identity claims."""
+    issuer = str(discovery.get("issuer") or "").rstrip("/")
+    configured_issuer = str(config.issuer_url or "").rstrip("/")
+    jwks_uri = str(discovery.get("jwks_uri") or "").strip()
+    if not issuer or issuer != configured_issuer:
+        raise ValueError("OIDC discovery issuer does not match the configured issuer")
+    if not config.client_id:
+        raise ValueError("OIDC client ID is not configured")
+    jwks = urlparse(jwks_uri)
+    loopback_http = jwks.scheme == "http" and (jwks.hostname or "").lower() in {
+        "localhost", "127.0.0.1", "::1",
+    }
+    if (jwks.scheme != "https" and not loopback_http) or not jwks.hostname or jwks.username or jwks.password:
+        raise ValueError("OIDC JWKS endpoint must use HTTPS")
+
+    header = jwt.get_unverified_header(token)
+    algorithm = header.get("alg")
+    advertised = discovery.get("id_token_signing_alg_values_supported")
+    allowed = _SUPPORTED_ID_TOKEN_ALGORITHMS
+    if isinstance(advertised, list):
+        allowed = allowed.intersection(str(value) for value in advertised)
+    if not isinstance(algorithm, str) or algorithm not in allowed:
+        raise ValueError("OIDC ID token uses an unsupported signing algorithm")
+
+    signing_key = _jwks_client(jwks_uri).get_signing_key_from_jwt(token)
+    claims = jwt.decode(
+        token,
+        signing_key.key,
+        algorithms=[algorithm],
+        audience=config.client_id,
+        issuer=discovery["issuer"],
+        leeway=60,
+        options={"require": ["iss", "aud", "exp", "iat", "sub", "nonce"]},
+    )
+    if claims.get("nonce") != expected_nonce:
+        raise ValueError("OIDC nonce does not match the login request")
+    if float(claims["iat"]) > time.time() + 60:
+        raise ValueError("OIDC ID token was issued in the future")
+    if isinstance(claims.get("aud"), list) and len(claims["aud"]) > 1:
+        if claims.get("azp") != config.client_id:
+            raise ValueError("OIDC authorized party does not match the client")
+    elif claims.get("azp") and claims["azp"] != config.client_id:
+        raise ValueError("OIDC authorized party does not match the client")
+    return claims
 
 
 def test_oidc_config(config: OidcConfig) -> dict:
@@ -215,42 +271,16 @@ def handle_callback(code: str, state: str):
             return {"success": False, "error": f"Token exchange failed: {token_resp.text[:200]}"}
         tokens = token_resp.json()
 
-        # Decode ID token payload (base64url JWT). The token arrives directly
-        # from the configured token endpoint over HTTPS; signature verification
-        # would require a JWKS dependency, so validate the claims we can here
-        # (issuer, audience, nonce, expiry) before trusting it.
-        claims = {}
         if not tokens.get("id_token"):
             return {"success": False, "error": "Provider did not return an ID token"}
-        claims = _decode_jwt_payload(tokens["id_token"])
-        if not claims:
-            return {"success": False, "error": "Invalid ID token"}
-
-        expected_issuer = (discovery.get("issuer") or config.issuer_url or "").rstrip("/")
-        token_issuer = str(claims.get("iss") or "").rstrip("/")
-        if expected_issuer and token_issuer and token_issuer != expected_issuer:
-            return {"success": False, "error": "Invalid token issuer"}
-
-        audience = claims.get("aud")
-        audiences = audience if isinstance(audience, list) else [audience]
-        if config.client_id and audiences and config.client_id not in [str(a) for a in audiences]:
-            return {"success": False, "error": "Invalid token audience"}
-
-        now = time.time()
         try:
-            if claims.get("exp") is not None and float(claims["exp"]) < now - 60:
-                return {"success": False, "error": "ID token has expired"}
-            if claims.get("nbf") is not None and float(claims["nbf"]) > now + 60:
-                return {"success": False, "error": "ID token is not valid yet"}
-        except (TypeError, ValueError):
-            return {"success": False, "error": "Invalid token timestamps"}
-
-        # Nonce is mandatory: without it a token from another flow could be
-        # replayed into this callback.
-        if not claims.get("nonce") or claims.get("nonce") != state_data["nonce"]:
-            return {"success": False, "error": "Invalid nonce"}
+            claims = _verify_id_token(tokens["id_token"], discovery, config, state_data["nonce"])
+        except (jwt.PyJWTError, requests.RequestException, ValueError, KeyError) as exc:
+            logger.warning("OIDC ID token validation failed for provider %s: %s", config.name, exc)
+            return {"success": False, "error": "ID token validation failed"}
 
         # Enrich with userinfo when available.
+        profile_claims = dict(claims)
         userinfo_ep = discovery.get("userinfo_endpoint")
         if userinfo_ep and tokens.get("access_token"):
             try:
@@ -260,13 +290,22 @@ def handle_callback(code: str, state: str):
                     timeout=10,
                 )
                 if ui.ok:
-                    claims = {**claims, **ui.json()}
+                    userinfo = ui.json()
+                    if not isinstance(userinfo, dict):
+                        return {"success": False, "error": "Provider returned invalid UserInfo"}
+                    if userinfo.get("sub") != claims.get("sub"):
+                        return {"success": False, "error": "UserInfo subject does not match the ID token"}
+                    # UserInfo may supply profile fields absent from the signed
+                    # token, but never replaces signed identity/security claims.
+                    for name, value in userinfo.items():
+                        if name not in claims:
+                            profile_claims[name] = value
             except requests.RequestException:
                 pass
 
-        username = claims.get(config.username_claim) or claims.get("preferred_username") or claims.get("sub")
-        email = claims.get(config.email_claim) or claims.get("email")
-        display_name = claims.get(config.display_name_claim) or claims.get("name")
+        username = profile_claims.get(config.username_claim) or profile_claims.get("preferred_username") or claims.get("sub")
+        email = profile_claims.get(config.email_claim) or profile_claims.get("email")
+        display_name = profile_claims.get(config.display_name_claim) or profile_claims.get("name")
         username = str(username or "").strip()[:128]
         if not username:
             return {"success": False, "error": "Username claim not found in token"}

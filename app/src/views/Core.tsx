@@ -35,6 +35,7 @@ export function BootstrapCard({
   const [username, setUsername] = useState('');
   const [display, setDisplay] = useState('');
   const [password, setPassword] = useState('');
+  const [bootstrapToken, setBootstrapToken] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -140,12 +141,12 @@ export function BootstrapCard({
       }
       if (serverMode) {
         try {
-          const r = await apiPost<{ ok: boolean; user: ServerAuthState['user'] }>('/auth/bootstrap', {
-            username: loginName,
-            displayName: display,
-            password,
-            theme: themeSlug,
-          });
+          const r = await apiPost<{ ok: boolean; user: ServerAuthState['user'] }>(
+            '/auth/bootstrap',
+            { username: loginName, displayName: display, password, theme: themeSlug },
+            undefined,
+            { 'X-SDCodex-Bootstrap-Token': bootstrapToken },
+          );
           const adopted = adoptServerUser(r.user);
           if (!adopted) throw new Error('Bootstrap failed');
           startSession();
@@ -237,6 +238,21 @@ export function BootstrapCard({
               onChange={(e) => setDisplay(e.target.value)}
               placeholder="Your name"
               autoComplete="nickname"
+              className={fieldClass}
+            />
+          </label>
+        )}
+        {isCreate && serverMode && (
+          <label className="flex flex-col gap-1">
+            <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-ink-faint">
+              First-run setup token
+            </span>
+            <input
+              value={bootstrapToken}
+              onChange={(e) => setBootstrapToken(e.target.value)}
+              placeholder="Set SDCODEX_BOOTSTRAP_TOKEN on the server"
+              type="password"
+              autoComplete="off"
               className={fieldClass}
             />
           </label>

@@ -27,6 +27,8 @@ export type ModalTarget =
       params?: string;
       modelId?: number;
       versionId?: number;
+      updateVersionId?: number;
+      updateVersionName?: string;
       /** Set for scanned library records — enables record Delete. */
       record?: { modelId: number; versionId: number };
       /** Server library row id — enables Update-metadata write-back. */
@@ -791,6 +793,14 @@ export default function ModelModal({
                 </button>
               ))}
             </div>
+            {target.kind === 'local' &&
+              target.updateVersionId &&
+              target.updateVersionId !== target.versionId && (
+                <p className="mt-1 font-mono text-[10px] text-[#fcd34d]">
+                  Civitai version {target.updateVersionName || target.updateVersionId} is available.
+                  Select it above, then choose Download update in Files.
+                </p>
+              )}
 
             <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-5">
               <div className="lg:col-span-3">
@@ -966,6 +976,8 @@ export default function ModelModal({
                     const qid = `civitai-${model.id}-${version.id}-${f.name}`;
                     const queued = queuedIds.has(`civitai-${model.id}-${version.id}`) || queuedIds.has(qid);
                     const owned = ownedIds.has(`${model.id}-${version.id}`);
+                    const isInstalledVersion = target.kind === 'local' && target.versionId === version.id;
+                    const isUpdateVersion = target.kind === 'local' && target.updateVersionId === version.id;
                     return (
                       <div key={f.name} className="mt-2 border-t border-white/[0.06] pt-2 first:border-0 first:pt-0">
                         <div className="truncate font-mono text-[12px] text-ink" title={f.name}>
@@ -980,7 +992,7 @@ export default function ModelModal({
                           {f.hashes.BLAKE3 && <div>BLAKE3: {shortHash(f.hashes.BLAKE3)}</div>}
                         </div>
                         <div className="mt-2 flex gap-1.5">
-                          {target.kind !== 'local' && (
+                          {!owned && (
                             <PrimaryButton
                               className="!px-3 !py-1 !text-[11px]"
                               disabled={queued || owned}
@@ -996,8 +1008,19 @@ export default function ModelModal({
                                 })
                               }
                             >
-                              {queued ? '✓ Queued' : owned ? '✓ Installed' : '⬇ Download'}
+                              {queued
+                                ? '✓ Queued'
+                                : isUpdateVersion
+                                  ? '⬇ Download update'
+                                  : isInstalledVersion
+                                    ? '⬇ Download again'
+                                    : '⬇ Download version'}
                             </PrimaryButton>
+                          )}
+                          {owned && (
+                            <span className="rounded border border-status-active/30 bg-status-active/10 px-3 py-1 font-mono text-[11px] text-status-active">
+                              ✓ Installed
+                            </span>
                           )}
                           {target.kind === 'local' && target.record && onForgetLocal && (
                             <DangerButton
