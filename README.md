@@ -5,7 +5,7 @@
 ## 🏛️ Core Features
 
 - **Model Explorer & Civitai Browser:** Browse AI models by type (Checkpoint, LoRA, VAE, etc.), base model (SD 1.5, SDXL, Flux, Pony, Wan Video, etc.), and tags.
-- **Library Management:** Organize downloaded models and scan local directories to auto-populate metadata and preview images.
+- **Library Management:** Organize downloaded models, scan local directories, and see when a newer Civitai version is available. Open the model card, select that version, and use **Download update** in its Files section; this queues a new download and leaves the existing file in place.
 - **Creator Profiles:** Explore creators and see all models associated with them.
 - **Download Queue:** Integrated background download manager for model weights and previews.
 - **Plugin System:** Install, update, and manage official and community plugins directly from GitHub repositories.
@@ -35,20 +35,25 @@ SDCodex features an extensible plugin architecture. The core application provide
    - reads image captions, SD prompts and ComfyUI workflows from the images' own metadata and lets you download  
      any ComfyUI workflow as JSON
 
+5. **[SDCodex-AiRenamer](https://github.com/LainStable/SDCodex-AiRenamer)**
+   - Stage image and video files, preview AI-generated filenames, then apply or undo batch renames.
+
 ## 🔐 Users & SSO (local auth + OpenID Connect)
 
-   * **First account setup** — before the first launch, configure
+- **First account setup:** Before the first launch, configure
   `SDCODEX_BOOTSTRAP_TOKEN` with a random value of at least 32 characters (in
   `.env` for Docker, or in the shell environment when using `start.sh`). Enter
-  that value on the first-run screen to create the administrator, then remove
-  it from the environment and restart the app. Generate one with
-  `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`.
-   * **Local users** — create username/password accounts. Passwords are hashed with
-  scrypt (constant-time). Logging in issues an httpOnly session cookie
-  (`sameSite=lax`, `Secure` only behind an HTTPS reverse proxy); the Civitai API
-  key becomes a per-user setting rather than the login credential.
-   * **Single sign-on via OIDC** — add one or more OpenID Connect providers
-   (Keycloak, Authelia, Authentik, Azure AD, Google…):
+  it on the first-run screen to create the administrator, then remove it from
+  the environment and restart the app. Generate one with
+  `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Without a
+  configured token, server-backed first-user setup stays disabled.
+- **Local users:** Passwords are hashed with scrypt. Login uses an httpOnly
+  session cookie (`sameSite=lax`, `Secure` behind HTTPS); Civitai API keys are
+  per-user settings rather than login credentials.
+- **OpenID Connect:** Configure providers such as Keycloak, Authelia, Authentik,
+  Azure AD, or Google. SDCodex verifies ID-token signatures using the provider's
+  JWKS and checks issuer, audience, expiry, issued-at time, nonce, and authorized
+  party before trusting identity or admin claims.
 
    
 ## 🛠️ Plugin Development

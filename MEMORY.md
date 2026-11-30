@@ -1,7 +1,15 @@
 # SDCodex — Project Memory
 
-_Persisted 2026-10-15. Session-local knowledge worth carrying forward. Supplemented by
+_Persisted 2026-11-30. Session-local knowledge worth carrying forward. Supplemented by
 live code when in doubt — this is a snapshot, not a substitute for reading the files._
+
+## Current checkpoint (2026-11-30)
+- Core release is `2.9.9`; root `VERSION` and `Plugin-Hub/plugins.json` `core.version` must stay aligned on every core release.
+- First-user backend bootstrap requires `SDCODEX_BOOTSTRAP_TOKEN` with at least 32 characters. For Docker, set it in `.env`; for `start.sh`, export it in the process environment. Enter it in the first-run UI, create the admin, then remove it and restart. Missing/short tokens disable server-backed bootstrap.
+- OIDC ID tokens are signature-verified against provider JWKS and require valid issuer, audience, expiry, issued-at, subject, and nonce. UserInfo cannot replace signed security claims. Implementation: `backend/sdcodex/oidc.py`; dependency: PyJWT.
+- The Library passes the reported newer Civitai version to the model modal. Selecting it exposes **Download update** in Files. This queues a new file alongside the existing model; it does not replace the current file.
+- `tasklist.md` is the active prioritized security/stability list. Remaining items include Docker socket reduction, ComfyCaption path restrictions, AI Renamer SSRF controls, plugin integrity, deterministic plugin initialization, shared login throttling, and plugin API authorization/resource limits.
+- The frontend production build and Python syntax compilation passed for the implementation; no tests were run.
 
 ## Repo layout (important)
 - `backend/sdcodex/` — Flask app: `rebuilder.py` (self-rebuild), `updater.py` (git core/plugin
@@ -75,9 +83,8 @@ live code when in doubt — this is a snapshot, not a substitute for reading the
 
 ## Git state
 - `main` branch, remote `upstream` (https://github.com/LainStable/SDCodex.git).
-- Latest commit `e0abdd5`, VERSION `1.0.34`.
-- `Plugin-Hub/plugins.json` core.version bumped to `1.0.34`; live plugin versions already
-  matched the catalog (gallery 2.0.0, gallery-dl 0.1.5, rembg 1.8.0, comfy-caption 2.4.0).
+- Core release version is in root `VERSION`; the matching catalog entry is in `Plugin-Hub/plugins.json`.
+- `Plugin-Hub/` is the separate `SDCodex-Plugin-Hub` repository on `main`, remote `origin`.
 
 ## Pending / known issues
 - **Memory backend not working.** Installed `openmemory@0.0.1` is a broken stub — it POSTs
@@ -118,11 +125,12 @@ live code when in doubt — this is a snapshot, not a substitute for reading the
 - Catalog: `Plugin-Hub/plugins.json` (separate `SDCodex-Plugin-Hub` repo)
 - Fetched at `HUB_URL = raw.githubusercontent.com/LainStable/SDCodex-Plugin-Hub/main/plugins.json`
 - Used for: (a) update notifications for core + installed plugins, (b) populating the available-plugins list
-- 4 official plugins, each in its own repo:
-  - `gallery` (SDCodex-Gallery) v2.0.0
-  - `gallery-dl` (SDCodex-GalleryDL) v0.1.5
-  - `rembg` (SDCodex-RemBG) v1.8.0
-  - `comfy-caption` (SDCodex-ComfyCaption) v2.4.0
+- 5 catalog plugins, each in its own repo:
+  - `gallery` (SDCodex-Gallery) v2.4.0
+  - `gallery-dl` (SDCodex-GalleryDL) v1.7.0
+  - `rembg` (SDCodex-RemBG) v1.20.0
+  - `comfy-caption` (SDCodex-ComfyCaption) v2.10.1
+  - `ai-renamer` (SDCodex-AiRenamer) v1.8.0
 - When a plugin is updated and pushed, its hub entry version is incremented → update notification
 - Install: `POST /plugins/install` → clones repo into `plugins/`, merges `requirements.txt` → `plugin-requirements.txt`, applies volumes to `.env` + `docker-compose.override.yml`, marks rebuild
 - Update: `POST /plugins/{id}/update` → `git pull --ff-only`
@@ -194,15 +202,9 @@ live code when in doubt — this is a snapshot, not a substitute for reading the
   `chrome.tsx`, no CSS change needed.
 - Verified: `tsc --noEmit` clean, `npm run build` succeeds.
 
-## Sidebar update badge (2026-10-15)
-- Badge `onClick` → `goSettings('plugins')` (view=settings, tab=plugins,
-  nonce remount) was already wired locally; deployed `sdcodex.deeplabs.qzz.io`
-  shows v1.0.33 (repo is 1.0.34) so it may be testing a stale build.
-- Hardened `Settings` (`app/src/views/Settings.tsx`): tab now also syncs via
-  `useEffect` on `initialTab` change, not only on key-remount — badge works
-  from any screen even on rapid double-click.
-- Needs user confirmation: after rebuild, verify badge click lands on
-  Settings → Plugins on the live host.
+## Historical sidebar update badge note (2026-10-15)
+- The live-host version mismatch from the 1.0.x release period is not current deployment status.
+- `Settings` syncs its tab from `initialTab` changes as well as remounts, so the badge can navigate to Settings → Plugins from any screen.
 
 ## Memory discipline (critical)
 - **Any modification or system function deemed critical to app functioning or to
