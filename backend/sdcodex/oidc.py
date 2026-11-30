@@ -111,7 +111,17 @@ def _jwks_client(jwks_uri: str) -> PyJWKClient:
     with _jwks_clients_lock:
         client = _jwks_clients.get(jwks_uri)
         if client is None:
-            client = PyJWKClient(jwks_uri, cache_jwk_set=True, lifespan=3600, timeout=5)
+            # Some identity providers (including Pocket ID behind certain
+            # proxies) reject Python's default urllib user agent while
+            # allowing the Go user agent. Keep the JWKS request identifiable
+            # and compatible with those providers.
+            client = PyJWKClient(
+                jwks_uri,
+                cache_jwk_set=True,
+                lifespan=3600,
+                timeout=5,
+                headers={"User-Agent": "Go-http-client/1.1"},
+            )
             _jwks_clients[jwks_uri] = client
         return client
 
