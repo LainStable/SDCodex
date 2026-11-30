@@ -469,7 +469,7 @@ The package is one flat component package — every module imports from its sibl
 - `_wait_healthy` repeatedly calls `c.exec_run(...)` inside the new container hitting `http://127.0.0.1:5000/api/health` with 10 s sleeps. [`rebuilder.py:_wait_healthy`]
 - `start_rebuild` spawns a daemon thread for `_rebuild_container` (docker mode) or `_restart_process` (local mode). [`rebuilder.py:start_rebuild`]
 - `_restart_process` sleeps 2 s, calls `clear_rebuild()`, and `os.execv`s the interpreter on `<root>/backend/run.py`, replacing the backend process. [`rebuilder.py:_restart_process`]
-- `_rebuild_container` computes the sibling spec's published ports, binds, env dict, labels, healthcheck, restart policy, and mounts the docker socket rw into the helper. [`rebuilder.py:_rebuild_container`]
+- `_rebuild_container` copies the old container's `HostConfig.DeviceRequests` into the sibling and swap-helper spec; `swap_helper` reapplies them when recreating the final container, preserving NVIDIA GPU access through in-app updates. [`rebuilder.py:_device_request_payload`] [`rebuilder.py:_rebuild_container`] [`swap_helper.py:main`]
 - `configured_install_mode` reads the `Setting` key `install_mode`. [`rebuilder.py:configured_install_mode`]
 - `swap_helper.log` prints to stdout and appends to the `SWAP_LOG` file (default `/app/.rebuild.log`), swallowing write errors. [`swap_helper.py:log`]
 - `swap_helper.main` talks to the Docker daemon over `unix:///var/run/docker.sock`: container stop/remove/start/rename, `containers.run` for the new sibling, `networks.connect`, and an `exec_run` health probe. [`swap_helper.py:main`]

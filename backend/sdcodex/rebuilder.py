@@ -348,6 +348,28 @@ def _container_networks(c) -> list:
         return []
 
 
+def _device_request_payload(c) -> list:
+    """Copy Docker device requests so self-rebuilds retain GPU access."""
+    if c is None:
+        return []
+    try:
+        c.reload()
+        requests = (c.attrs.get("HostConfig", {}) or {}).get("DeviceRequests") or []
+        return [dict(request) for request in requests if isinstance(request, dict)]
+    except Exception as e:
+        _rlog(f"device request detect: {e}")
+        return []
+
+
+def _docker_device_requests(payload: list) -> list:
+    """Rehydrate Docker API request dicts as Docker SDK DeviceRequest objects."""
+    if not payload:
+        return []
+    from docker.types import DeviceRequest
+
+    return [DeviceRequest(**request) for request in payload]
+
+
 def _old_host_port(c, container_port: int = 5000):
     """Host port currently publishing container_port on c (or None).
 
@@ -411,6 +433,8 @@ def _rebuild_container() -> None:
         # shell env, manual `docker run -p`, interpolation failure); the
         # interpolated compose value is next; 5000 is the last resort.
         nets = _container_networks(me) if me else []
+        device_request_payload = _device_request_payload(me)
+        device_requests = _docker_device_requests(device_request_payload)
         live_port = _old_host_port(me) if me else None
         started_at = _container_started_at(me) if me else None
         cname = cfg.get("container_name", "sdcodex") or "sdcodex"
@@ -423,6 +447,7 @@ def _rebuild_container() -> None:
                                 dict(os.environ), _load_dotenv(root),
                                 env_mtime, started_at)
         _rlog(f"ports: {wanted} nets: {nets}")
+        _rlog(f"device requests: {len(device_requests)}")
         # stale containers from a previous attempt (either name)
         for stale_name in (new_name, "sdcodex-old"):
             try:
@@ -445,6 +470,7 @@ def _rebuild_container() -> None:
                 detach=True,
                 environment=cfg.get("environment", {}),
                 volumes=binds,
+                device_requests=device_requests or None,
                 labels=labels,
                 healthcheck=healthcheck,
                 restart_policy={"Name": "no"},
@@ -494,6 +520,7 @@ def _rebuild_container() -> None:
             "ports": wanted,
             "binds": binds,
             "environment": cfg.get("environment", {}),
+            "device_requests": device_request_payload,
             "networks": nets,
             "restart": cfg.get("restart", "unless-stopped") or "unless-stopped",
             "image": IMAGE_TAG,

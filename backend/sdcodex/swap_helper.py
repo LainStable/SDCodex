@@ -67,6 +67,11 @@ def main() -> int:
     ports = spec.get("ports", {"5000/tcp": 5000})
     binds = spec.get("binds", {})
     environment = spec.get("environment", {})
+    device_requests = [
+        docker.types.DeviceRequest(**request)
+        for request in spec.get("device_requests", [])
+        if isinstance(request, dict)
+    ]
     networks = spec.get("networks", [])
     restart = spec.get("restart", "unless-stopped")
     image = spec.get("image", "sdcodex:latest")
@@ -120,6 +125,7 @@ def main() -> int:
             name=sibling,
             detach=True,
             environment=environment,
+            device_requests=device_requests or None,
             ports=ports,
             volumes=binds,
             labels=labels,
