@@ -1,0 +1,14 @@
+# Optional NVIDIA GPU access for SDCodex services.
+# Requires a working NVIDIA host driver and NVIDIA Container Toolkit.
+# Apply with the normal compose file, plus docker-compose.dev.yml for dev:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.gpu.yml up -d --build
+services:
+  sdcodex:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
