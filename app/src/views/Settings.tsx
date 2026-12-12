@@ -698,13 +698,22 @@ function ApiKey({ installed }: { installed?: Array<{ id: string }> }) {
     if (hfPluginInstalled) void (async () => {
       try {
         let configured = false;
-        if (comfyCaptionInstalled) {
-          const response = await fetch('/comfy-caption/models/token-status', { cache: 'no-store' });
-          if (response.ok) configured = Boolean((await response.json()).configured);
+        const readJson = async (url: string) => {
+          const r = await fetch(url, { cache: 'no-store', credentials: 'include' });
+          if (!r.ok) return null;
+          const ct = r.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) return null;
+          return (await r.json()) as { configured?: boolean };
+        };
+        const core = await readJson('/api/plugins/hf-token');
+        if (core?.configured) configured = true;
+        if (!configured && comfyCaptionInstalled) {
+          const cc = await readJson('/comfy-caption/models/token-status');
+          if (cc?.configured) configured = true;
         }
         if (!configured && llamaccpInstalled) {
-          const response = await fetch('/llamaccp/api/hf-token', { cache: 'no-store' });
-          if (response.ok) configured = Boolean((await response.json()).configured);
+          const lc = await readJson('/llamaccp/api/hf-token');
+          if (lc?.configured) configured = true;
         }
         setHfConfigured(configured);
       } catch { /* plugin may not be ready */ }
@@ -715,18 +724,33 @@ function ApiKey({ installed }: { installed?: Array<{ id: string }> }) {
     setHfMessage('Saving…');
     try {
       let configured = false;
-      const targets: string[] = [];
+      let savedAny = false;
+      let lastError = '';
+      const targets: string[] = ['/api/plugins/hf-token'];
       if (comfyCaptionInstalled) targets.push('/comfy-caption/models/token');
       if (llamaccpInstalled) targets.push('/llamaccp/api/hf-token');
       for (const url of targets) {
         const response = await fetch(url, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token }),
         });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
+        const text = await response.text();
+        let result: { error?: string; configured?: boolean } | null = null;
+        try {
+          result = text ? (JSON.parse(text) as { error?: string; configured?: boolean }) : null;
+        } catch {
+          result = null;
+        }
+        if (!response.ok || !result) {
+          lastError = result?.error || `Request failed (${response.status})`;
+          continue;
+        }
+        savedAny = true;
         configured = Boolean(result.configured);
       }
+      if (!savedAny) throw new Error(lastError || 'Failed to save HuggingFace token');
       setHfConfigured(configured);
       setHfToken('');
       setHfMessage(configured ? 'Saved. Token is stored securely on the server.' : 'Token cleared.');

@@ -1972,6 +1972,35 @@ def plugins_github_token_status():
     return jsonify({"saved": bool(updater_mod._github_token())})
 
 
+@api_v1.get("/plugins/hf-token")
+def plugins_hf_token_status():
+    """Whether a HuggingFace token is saved in core settings."""
+    _, err = _require_user()
+    if err:
+        return err
+    row = db.session.get(Setting, "hf_token")
+    configured = bool((row.value if row else "").strip() or os.environ.get("HF_TOKEN", "").strip())
+    return jsonify({"configured": configured})
+
+
+@api_v1.post("/plugins/hf-token")
+def plugins_hf_token():
+    """Save or clear the HuggingFace token in core Setting table."""
+    _, err = _admin_or_401()
+    if err:
+        return err
+    data = request.get_json(force=True, silent=True) or {}
+    token = (data.get("token") or "").strip()
+    row = db.session.get(Setting, "hf_token")
+    if row is None:
+        row = Setting(key="hf_token", value=token)
+        db.session.add(row)
+    else:
+        row.value = token
+    db.session.commit()
+    return jsonify({"ok": True, "configured": bool(token)})
+
+
 # ------------------------------------------------- plugin pages ----------
 # Installed plugins ship Stitch-styled static pages (pages/*.html). The React
 # shell embeds them (sidebar nav + settings tabs) — no OldCode templates.
