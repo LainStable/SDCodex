@@ -670,6 +670,8 @@ function ApiKey({ installed }: { installed?: Array<{ id: string }> }) {
   const [hfToken, setHfToken] = useState('');
   const [hfMessage, setHfMessage] = useState<string | null>(null);
   const comfyCaptionInstalled = installed?.some((plugin) => plugin.id === 'comfy-caption') ?? false;
+  const llamaccpInstalled = installed?.some((plugin) => plugin.id === 'llamaccp') ?? false;
+  const hfPluginInstalled = comfyCaptionInstalled || llamaccpInstalled;
 
   useEffect(() => {
     const refreshApiIdentity = () => {
@@ -693,26 +695,41 @@ function ApiKey({ installed }: { installed?: Array<{ id: string }> }) {
         setGithubSaved(Boolean(result.saved));
       } catch { /* standalone preview */ }
     })();
-    if (comfyCaptionInstalled) void (async () => {
+    if (hfPluginInstalled) void (async () => {
       try {
-        const response = await fetch('/comfy-caption/models/token-status', { cache: 'no-store' });
-        if (response.ok) setHfConfigured(Boolean((await response.json()).configured));
-      } catch { /* ComfyCaption may not be installed */ }
+        let configured = false;
+        if (comfyCaptionInstalled) {
+          const response = await fetch('/comfy-caption/models/token-status', { cache: 'no-store' });
+          if (response.ok) configured = Boolean((await response.json()).configured);
+        }
+        if (!configured && llamaccpInstalled) {
+          const response = await fetch('/llamaccp/api/hf-token', { cache: 'no-store' });
+          if (response.ok) configured = Boolean((await response.json()).configured);
+        }
+        setHfConfigured(configured);
+      } catch { /* plugin may not be ready */ }
     })();
-  }, [comfyCaptionInstalled]);
+  }, [hfPluginInstalled, comfyCaptionInstalled, llamaccpInstalled]);
 
   const saveHfToken = async (token: string) => {
     setHfMessage('Saving…');
     try {
-      const response = await fetch('/comfy-caption/models/token', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
-      setHfConfigured(Boolean(result.configured));
+      let configured = false;
+      const targets: string[] = [];
+      if (comfyCaptionInstalled) targets.push('/comfy-caption/models/token');
+      if (llamaccpInstalled) targets.push('/llamaccp/api/hf-token');
+      for (const url of targets) {
+        const response = await fetch(url, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
+        configured = Boolean(result.configured);
+      }
+      setHfConfigured(configured);
       setHfToken('');
-      setHfMessage(result.configured ? 'Saved. Token is stored securely on the server.' : 'Token cleared.');
+      setHfMessage(configured ? 'Saved. Token is stored securely on the server.' : 'Token cleared.');
     } catch (e) {
       setHfMessage(e instanceof Error ? e.message : 'Save failed');
     }
@@ -827,10 +844,10 @@ function ApiKey({ installed }: { installed?: Array<{ id: string }> }) {
           {status.text}
         </p>
       )}
-      {comfyCaptionInstalled && (
+      {hfPluginInstalled && (
         <div className="mt-4 border-t border-white/[0.06] pt-3">
           <h3 className="font-display text-sm font-semibold">HuggingFace token</h3>
-          <p className="mt-1 text-xs text-ink-muted">Used by ComfyCaption to download gated caption models. The saved token is never shown.</p>
+          <p className="mt-1 text-xs text-ink-muted">Used to download gated models from HuggingFace. The saved token is never shown.</p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <span className="font-mono text-[10px] text-ink-faint">{hfConfigured == null ? 'Checking…' : hfConfigured ? 'Saved' : 'Not set'}</span>
             <input value={hfToken} onChange={(e) => setHfToken(e.target.value)} placeholder="HuggingFace token" type="password" autoComplete="off" className="min-w-[220px] flex-1 rounded border border-white/10 bg-obsidian-lowest px-3 py-2 font-mono text-xs outline-none placeholder:text-ink-faint focus:border-primary" />
