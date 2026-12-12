@@ -70,3 +70,7 @@ __pycache__/
 # Rebuild-required marker (set by plugin install/uninstall/volume changes)
 .rebuild-required
 .rebuild.log
+
+# Llamaccp runtime storage (local dev)
+llamaccp_models/
+llamaccp_config/
