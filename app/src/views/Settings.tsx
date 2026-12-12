@@ -1646,6 +1646,182 @@ function Themes() {
   );
 }
 
+function BackupRestorePanel({ isAdmin }: { isAdmin: boolean }) {
+  const [busy, setBusy] = useState<'backup' | 'restore' | null>(null);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const collectClientSettings = (): Record<string, string> => {
+    const out: Record<string, string> = {};
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith('sdcodex.') || key === 'sdcodex.session.v1') continue;
+        const val = localStorage.getItem(key);
+        if (val !== null) out[key] = val;
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+    return out;
+  };
+
+  const downloadBackup = async () => {
+    setBusy('backup');
+    setError('');
+    setMessage('');
+    try {
+      const res = await fetch('/api/system/backup', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_settings: collectClientSettings() }),
+      });
+      if (!res.ok) {
+        let detail = `Backup failed (${res.status})`;
+        try {
+          const j = (await res.json()) as { error?: string };
+          if (j?.error) detail = j.error;
+        } catch {
+          /* keep status */
+        }
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const disp = res.headers.get('Content-Disposition') || '';
+      const match = disp.match(/filename="([^"]+)"/i);
+      const filename = match?.[1] || `sdcodex-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setMessage(`Downloaded ${filename}.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to create backup.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const restoreBackup = async () => {
+    if (!pendingFile) return;
+    setBusy('restore');
+    setError('');
+    setMessage('');
+    try {
+      const form = new FormData();
+      form.append('file', pendingFile);
+      const res = await fetch('/api/system/restore', {
+        method: 'POST',
+        credentials: 'include',
+        body: form,
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        client_settings?: Record<string, string>;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Restore failed (${res.status})`);
+      }
+      if (data.client_settings && typeof data.client_settings === 'object') {
+        for (const [key, val] of Object.entries(data.client_settings)) {
+          if (key.startsWith('sdcodex.') && key !== 'sdcodex.session.v1' && typeof val === 'string') {
+            localStorage.setItem(key, val);
+          }
+        }
+      }
+      setPendingFile(null);
+      if (fileRef.current) fileRef.current.value = '';
+      setMessage('Backup restored. Reloading…');
+      window.setTimeout(() => window.location.reload(), 800);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to restore backup.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="rounded-lg border border-white/[0.06] bg-obsidian-lowest/60 p-3">
+      <h3 className="font-display text-sm font-semibold">Backup &amp; Restore</h3>
+      <p className="mt-1 font-mono text-[11px] text-ink-faint">
+        Export or restore a zip archive containing the SQLite database (users, library records,
+        settings, OIDC config) and browser user settings (themes, directories, preferences).
+      </p>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <PrimaryButton disabled={!isAdmin || busy !== null} onClick={() => void downloadBackup()}>
+          {busy === 'backup' ? 'Creating backup…' : 'Download backup'}
+        </PrimaryButton>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".zip,application/zip"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0] ?? null;
+            setPendingFile(f);
+            setError('');
+            setMessage('');
+          }}
+        />
+        <GhostButton
+          disabled={!isAdmin || busy !== null}
+          onClick={() => fileRef.current?.click()}
+        >
+          Choose backup .zip…
+        </GhostButton>
+      </div>
+
+      {pendingFile && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-400/30 bg-amber-500/10 p-2.5">
+          <div className="font-mono text-[11px] text-[#fde68a]">
+            Ready to restore <strong>{pendingFile.name}</strong>. This overwrites the current
+            database and settings.
+          </div>
+          <div className="flex items-center gap-2">
+            <GhostButton
+              disabled={busy !== null}
+              onClick={() => {
+                setPendingFile(null);
+                if (fileRef.current) fileRef.current.value = '';
+              }}
+            >
+              Cancel
+            </GhostButton>
+            <PrimaryButton disabled={busy !== null} onClick={() => void restoreBackup()}>
+              {busy === 'restore' ? 'Restoring…' : 'Confirm restore'}
+            </PrimaryButton>
+          </div>
+        </div>
+      )}
+
+      {message && (
+        <p className="mt-2 font-mono text-[11px] text-emerald-300" role="status">
+          {message}
+        </p>
+      )}
+      {error && (
+        <p className="mt-2 font-mono text-[11px] text-rose-300" role="alert">
+          {error}
+        </p>
+      )}
+      {!isAdmin && (
+        <p className="mt-2 font-mono text-[11px] text-ink-faint">
+          Only administrators can back up or restore system data.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function System({ isAdmin }: { isAdmin: boolean }) {
   type InstallModeStatus = {
     mode: 'docker' | 'local';
@@ -1745,6 +1921,9 @@ function System({ isAdmin }: { isAdmin: boolean }) {
         Updates are available from Plugin Hub. Local mode restarts the backend process; Docker mode
         uses the existing container update flow.
       </p>
+      <div className="mt-4 border-t border-white/[0.06] pt-3">
+        <BackupRestorePanel isAdmin={isAdmin} />
+      </div>
       <div className="mt-4 border-t border-white/[0.06] pt-3">
         <h3 className="font-display text-sm font-semibold">Single sign-on</h3>
         {isAdmin ? (

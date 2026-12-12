@@ -1,16 +1,21 @@
 """JSON API for the React frontend. Mirrors OldCode routes.py semantics."""
 
+import io
 import os
 import re
+import shutil
+import sqlite3
+import tempfile
 import threading
 import json
 import time
 import secrets
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode, urljoin, urlparse
 
 import requests
-from flask import Blueprint, Response, jsonify, make_response, request
+from flask import Blueprint, Response, current_app, jsonify, make_response, request
 
 from . import auth, db
 from .models import Download, OidcConfig, PluginRepo, Setting, User
@@ -1348,6 +1353,176 @@ def system_rebuild_log():
     except FileNotFoundError:
         lines = []
     return jsonify({"lines": [l.rstrip("\n") for l in lines[-120:]]})
+
+
+def _sqlite_db_path() -> str:
+    uri = (current_app.config.get("SQLALCHEMY_DATABASE_URI") or "").strip()
+    if not uri.startswith("sqlite:///"):
+        raise RuntimeError("Backup/restore only supports SQLite databases")
+    return os.path.abspath(uri[len("sqlite:///"):])
+
+
+def _filter_client_settings(raw) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(k): str(v)
+        for k, v in raw.items()
+        if isinstance(k, str)
+        and k.startswith("sdcodex.")
+        and k != "sdcodex.session.v1"
+        and isinstance(v, str)
+    }
+
+
+@api_v1.post("/system/backup")
+def system_backup():
+    """Download a zip archive containing a consistent SQLite snapshot and user settings."""
+    _, err = _admin_or_401()
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    client_settings = _filter_client_settings(data.get("client_settings"))
+    db_path = _sqlite_db_path()
+    if not os.path.isfile(db_path):
+        return jsonify({"error": "Database file not found"}), 404
+
+    settings_map = {row.key: row.value for row in Setting.query.order_by(Setting.key).all()}
+    app_version = ""
+    try:
+        from . import updater as updater_mod
+        app_version = updater_mod.core_version()
+    except Exception:
+        pass
+
+    payload = {
+        "format": "sdcodex-backup-v1",
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "version": app_version,
+        "settings": settings_map,
+        "client_settings": client_settings,
+    }
+
+    buf = io.BytesIO()
+    with tempfile.TemporaryDirectory(prefix="sdcodex-backup-") as tmp_dir:
+        snap_path = os.path.join(tmp_dir, "database.db")
+        src = sqlite3.connect(db_path)
+        dst = sqlite3.connect(snap_path)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.write(snap_path, arcname="database.db")
+            zf.writestr("user-settings.json", json.dumps(payload, indent=2))
+
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    resp = make_response(buf.getvalue())
+    resp.headers["Content-Type"] = "application/zip"
+    resp.headers["Content-Disposition"] = f'attachment; filename="sdcodex-backup-{stamp}.zip"'
+    return resp
+
+
+@api_v1.post("/system/restore")
+def system_restore():
+    """Restore the SQLite database and/or user settings from a backup zip archive."""
+    _, err = _admin_or_401()
+    if err:
+        return err
+
+    uploaded = request.files.get("file")
+    if uploaded is None:
+        return jsonify({"error": "Missing backup zip file"}), 400
+
+    raw_bytes = uploaded.read()
+    if not raw_bytes:
+        return jsonify({"error": "Uploaded backup file is empty"}), 400
+
+    db_path = _sqlite_db_path()
+    database_restored = False
+    settings_restored = False
+    client_settings: dict[str, str] = {}
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+    except zipfile.BadZipFile:
+        return jsonify({"error": "Backup file is not a valid zip archive"}), 400
+
+    with zf:
+        names = set(zf.namelist())
+        if "database.db" not in names and "user-settings.json" not in names:
+            return jsonify({"error": "Backup archive is missing database.db and user-settings.json"}), 400
+
+        if "user-settings.json" in names:
+            try:
+                meta = json.loads(zf.read("user-settings.json").decode("utf-8"))
+                if not isinstance(meta, dict):
+                    raise ValueError("user-settings.json must be a JSON object")
+                client_settings = _filter_client_settings(meta.get("client_settings"))
+            except Exception as exc:
+                return jsonify({"error": f"Invalid user-settings.json: {exc}"}), 400
+        else:
+            meta = {}
+
+        if "database.db" in names:
+            with tempfile.TemporaryDirectory(prefix="sdcodex-restore-") as tmp_dir:
+                tmp_db = os.path.join(tmp_dir, "database.db")
+                with open(tmp_db, "wb") as handle:
+                    handle.write(zf.read("database.db"))
+                try:
+                    check_conn = sqlite3.connect(tmp_db)
+                    try:
+                        check = check_conn.execute("PRAGMA quick_check").fetchone()
+                        if not check or check[0] != "ok":
+                            return jsonify({"error": "Backup database failed integrity check"}), 400
+                        tables = {
+                            row[0]
+                            for row in check_conn.execute(
+                                "SELECT name FROM sqlite_master WHERE type='table'"
+                            ).fetchall()
+                        }
+                        if not {"setting", "users"}.issubset(tables):
+                            return jsonify({"error": "Backup database is missing required SDCodex tables"}), 400
+                    finally:
+                        check_conn.close()
+                except sqlite3.Error as exc:
+                    return jsonify({"error": f"Invalid SQLite database in backup: {exc}"}), 400
+
+                db.session.remove()
+                db.engine.dispose()
+                for suffix in ("-wal", "-shm"):
+                    sidecar = db_path + suffix
+                    if os.path.exists(sidecar):
+                        try:
+                            os.remove(sidecar)
+                        except OSError:
+                            pass
+                os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+                shutil.copyfile(tmp_db, db_path)
+                db.engine.dispose()
+                database_restored = True
+                settings_restored = True
+        elif isinstance(meta.get("settings"), dict):
+            for key, val in meta["settings"].items():
+                if not isinstance(key, str):
+                    continue
+                row = db.session.get(Setting, key)
+                if row is None:
+                    row = Setting(key=key)
+                    db.session.add(row)
+                row.value = None if val is None else str(val)
+            db.session.commit()
+            settings_restored = True
+
+    return jsonify({
+        "ok": True,
+        "database_restored": database_restored,
+        "settings_restored": settings_restored,
+        "client_settings": client_settings,
+    })
 
 
 @api_v1.get("/plugins")
