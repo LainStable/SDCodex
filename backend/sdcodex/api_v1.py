@@ -1831,7 +1831,11 @@ def plugins_install():
         db.session.commit()
     if install_mode == "docker":
         updater_mod.apply_volume_config(
-            {"id": result["id"], "volumes": result.get("volumes", [])},
+            {
+                "id": result["id"],
+                "volumes": result.get("volumes", []),
+                "ports": result.get("ports", []),
+            },
             data.get("volumes") or {},
         )
     return jsonify({"ok": True, "plugin": result})
@@ -1949,7 +1953,14 @@ def plugin_volumes_save(plugin_id: str):
             return jsonify({"error": f"{v['env_var']}: {exc}"}), 400
         if val:
             resolved[v["env_var"]] = val
-    updater_mod.apply_volume_config({"id": mf.get("id", plugin_id), "volumes": mf.get("volumes", [])}, resolved)
+    updater_mod.apply_volume_config(
+        {
+            "id": mf.get("id", plugin_id),
+            "volumes": mf.get("volumes", []),
+            "ports": mf.get("ports", []),
+        },
+        resolved,
+    )
     rebuilder_mod.mark_rebuild(f"volumes {mf.get('id', plugin_id)}")
     return jsonify({"ok": True, "volumes": resolved})
 

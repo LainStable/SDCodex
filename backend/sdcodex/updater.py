@@ -958,7 +958,14 @@ def install_plugin(
 
         install_mode = rebuilder_mod.configured_install_mode()
     if install_mode == "docker":
-        apply_volume_config({"id": plugin_id, "volumes": manifest.get("volumes", [])}, volume_values)
+        apply_volume_config(
+            {
+                "id": plugin_id,
+                "volumes": manifest.get("volumes", []),
+                "ports": manifest.get("ports", []),
+            },
+            volume_values,
+        )
 
     req_path = os.path.join(target, "requirements.txt")
     if os.path.exists(req_path):
@@ -989,7 +996,13 @@ def install_plugin(
 
     rebuilder_mod.mark_rebuild(f"install {plugin_id}")
     _NET_CACHE.pop("plugin_updates", None)
-    return True, {"id": plugin_id, "name": manifest.get("name", plugin_id), "volumes": needed}
+    ports = manifest.get("ports", []) if install_mode == "docker" else []
+    return True, {
+        "id": plugin_id,
+        "name": manifest.get("name", plugin_id),
+        "volumes": needed,
+        "ports": ports,
+    }
 
 
 @_serialized
@@ -1007,6 +1020,7 @@ def uninstall_plugin(plugin_id: str, install_mode: str | None = None) -> tuple[b
             remove_volume_config(plugin_id)
             remove_env_keys(
                 [v.get("env_var") for v in manifest.get("volumes", []) if isinstance(v, dict) and v.get("env_var")]
+                + [p.get("env_var") for p in manifest.get("ports", []) if isinstance(p, dict) and p.get("env_var")]
             )
         shutil.rmtree(target)
         from . import rebuilder as rebuilder_mod
@@ -1031,11 +1045,14 @@ def uninstall_plugin(plugin_id: str, install_mode: str | None = None) -> tuple[b
 
 # ------------------------------------------------- .env + override I/O ---
 
-OVERRIDE_SKELETON = """# Plugin mounts (volumes + environment) are written here by SDCodex Settings ->
+OVERRIDE_SKELETON = """# Plugin mounts (ports + volumes + environment) are written here by SDCodex Settings ->
 # Plugins. Docker Compose auto-merges this file with docker-compose.yml, so the
 # core docker-compose.yml stays core-only and is never modified at runtime.
 services:
   sdcodex:
+    ports:
+      # --- PLUGIN PORTS START ---
+      # (Installed plugin port mappings are appended here by Settings -> Plugins)
     volumes:
       # --- PLUGIN VOLUMES START ---
       # (Installed plugin volume mounts are appended here by Settings -> Plugins)
@@ -1044,8 +1061,10 @@ services:
       # (Installed plugin env vars are appended here by Settings -> Plugins)
 """
 
+PORTS_START = "      # --- PLUGIN PORTS START ---"
 VOL_START = "      # --- PLUGIN VOLUMES START ---"
 ENV_START = "      # --- PLUGIN ENV START ---"
+_PORT_SPEC_RE = re.compile(r"^\d{1,5}(?:/(?:tcp|udp))?$")
 
 
 def _ensure_markers(text: str) -> str:
@@ -1053,6 +1072,13 @@ def _ensure_markers(text: str) -> str:
         if not text.endswith("\n"):
             text += "\n"
         text += f"    volumes:\n{VOL_START}\n    environment:\n{ENV_START}\n"
+    if PORTS_START not in text:
+        if "    volumes:\n" in text:
+            text = text.replace("    volumes:\n", f"    ports:\n{PORTS_START}\n    volumes:\n", 1)
+        else:
+            if not text.endswith("\n"):
+                text += "\n"
+            text += f"    ports:\n{PORTS_START}\n"
     return text
 
 
@@ -1061,11 +1087,12 @@ def override_path() -> str:
 
 
 def apply_volume_config(manifest: dict, volume_values: dict) -> None:
-    """Write plugin volume mounts + env vars (OldCode convention).
+    """Write plugin volume mounts, port mappings, and env vars (OldCode convention).
 
     * ``.env`` gets ``VAR=host_path`` (seeded from ``.env.example`` when missing).
-    * ``docker-compose.override.yml`` mounts ``${VAR:-default}:container`` and
-      sets ``VAR: container`` — core ``docker-compose.yml`` is never touched.
+    * ``docker-compose.override.yml`` mounts ``${VAR:-default}:container``,
+      maps ``${PORT_VAR:-host_port}:container_port``, and sets env vars —
+      core ``docker-compose.yml`` is never touched.
     * Rewrites are idempotent per plugin (``# [id]`` tagged lines).
     """
     plugin_id = manifest.get("id", "plugin")
@@ -1082,11 +1109,31 @@ def apply_volume_config(manifest: dict, volume_values: dict) -> None:
             continue
         volumes.append({**volume, "env_var": env_var, "container_path": container_path})
 
+    ports = []
+    for port in manifest.get("ports", []):
+        if not isinstance(port, dict):
+            continue
+        env_var = str(port.get("env_var") or "").strip()
+        host_port = str(port.get("host_port") or port.get("container_port") or "").strip()
+        container_port = str(port.get("container_port") or port.get("host_port") or "").strip()
+        if (
+            not _ENV_KEY_RE.match(env_var)
+            or not _PORT_SPEC_RE.match(host_port)
+            or not _PORT_SPEC_RE.match(container_port)
+        ):
+            logger.warning("Ignoring invalid port entry for %s", plugin_id)
+            continue
+        ports.append({"env_var": env_var, "host_port": host_port, "container_port": container_port})
+
     env_updates = {}
     for v in volumes:
         host_path = ((volume_values or {}).get(v["env_var"]) or v.get("host_path") or "").strip()
         if host_path and not any(ch in host_path for ch in "\r\n"):
             env_updates[v["env_var"]] = host_path
+    for p in ports:
+        hp = str((volume_values or {}).get(p["env_var"]) or p["host_port"]).strip()
+        if _PORT_SPEC_RE.match(hp):
+            env_updates[p["env_var"]] = hp
     if env_updates:
         update_env_file(env_updates)
 
@@ -1098,14 +1145,22 @@ def apply_volume_config(manifest: dict, volume_values: dict) -> None:
         text = OVERRIDE_SKELETON
     text = _ensure_markers(text)
 
+    port_lines = [
+        f'      - "${{{p["env_var"]}:-{p["host_port"]}}}:{p["container_port"]}"'
+        for p in ports
+    ]
     vol_lines = [
         f"      - ${{{v['env_var']}:-{v.get('host_path', '')}}}:{v.get('container_path', f'/data/{plugin_id}')}"
         for v in volumes
     ]
-    env_lines = [f"      {v['env_var']}: {v.get('container_path', f'/data/{plugin_id}')}" for v in volumes]
+    env_lines = [
+        f"      {v['env_var']}: {v.get('container_path', f'/data/{plugin_id}')}" for v in volumes
+    ] + [
+        f'      {p["env_var"]}: "{p["container_port"].split("/", 1)[0]}"' for p in ports
+    ]
 
     # Single pass: drop this plugin's old tagged lines, then insert the fresh
-    # volume + env blocks after their markers (two separate splices would eat
+    # port + volume + env blocks after their markers (separate splices would eat
     # each other's tagged lines).
     tag = f"# [{plugin_id}]"
     out = []
@@ -1113,9 +1168,12 @@ def apply_volume_config(manifest: dict, volume_values: dict) -> None:
         if tag in line:
             continue
         out.append(line)
-        if line.rstrip("\n") == VOL_START:
+        stripped = line.rstrip("\n")
+        if stripped == PORTS_START:
+            out.extend(f"{b}  {tag}\n" for b in port_lines)
+        elif stripped == VOL_START:
             out.extend(f"{b}  {tag}\n" for b in vol_lines)
-        elif line.rstrip("\n") == ENV_START:
+        elif stripped == ENV_START:
             out.extend(f"{b}  {tag}\n" for b in env_lines)
     with open(path, "w", encoding="utf-8") as f:
         f.write("".join(out))
