@@ -787,7 +787,13 @@ export function FilterPills<T extends string>({
   onPick,
   activeColor,
 }: {
-  options: { id: T; label: string; color?: string }[];
+  options: {
+    id: T;
+    label: string;
+    color?: string;
+    className?: string;
+    activeClassName?: string;
+  }[];
   active: T;
   onPick: (id: T) => void;
   /** Optional accent for the active pill when an option has no own colour. */
@@ -819,8 +825,8 @@ export function FilterPills<T extends string>({
               color
                 ? ''
                 : isActive
-                  ? 'border-primary/50 bg-primary/20 text-white'
-                  : 'border-white/10 bg-white/5 text-ink-muted hover:border-white/20'
+                  ? (f.activeClassName ?? 'border-primary/50 bg-primary/20 text-white')
+                  : (f.className ?? 'border-white/10 bg-white/5 text-ink-muted hover:border-white/20')
             }`}
           >
             {f.label}

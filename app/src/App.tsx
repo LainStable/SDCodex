@@ -769,6 +769,7 @@ export default function App() {
               key={`${settingsTab}:${settingsNonce}`}
               initialTab={settingsTab}
               installed={installed}
+              hasUpdate={updates.core || updates.plugins}
               profile={profile}
               onProfile={setProfile}
               onSignOut={() => setAuthed(false)}

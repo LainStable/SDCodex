@@ -2015,6 +2015,7 @@ export default function Settings({
   onSignOut,
   initialTab,
   installed,
+  hasUpdate,
 }: {
   profile: Profile | null;
   onProfile: (p: Profile | null) => void;
@@ -2025,10 +2026,16 @@ export default function Settings({
     name: string;
     settings: Array<{ label: string; page: string }>;
   }>;
+  hasUpdate?: boolean;
 }) {
   // Core tabs first, then one tab per plugin settings entry. Plugins & updates
   // sits directly left of System so the update controls stay at the end.
-  const tabs: { id: string; label: string }[] = [
+  const tabs: {
+    id: string;
+    label: string;
+    className?: string;
+    activeClassName?: string;
+  }[] = [
     { id: 'dirs', label: 'Model dirs' },
     ...(installed ?? []).flatMap((p) =>
       (p.settings ?? []).map((s, i) => ({ id: `plugin:${p.id}:${i}`, label: s.label })),
@@ -2036,7 +2043,18 @@ export default function Settings({
     { id: 'api', label: 'API keys' },
     { id: 'auth', label: 'Profile' },
     { id: 'themes', label: 'Themes' },
-    { id: 'plugins', label: 'Plugins & updates' },
+    {
+      id: 'plugins',
+      label: 'Plugins & updates',
+      ...(hasUpdate
+        ? {
+            className:
+              'border-status-warning/50 bg-status-warning/15 text-[#fcd34d] hover:bg-status-warning/25',
+            activeClassName:
+              'border-status-warning/80 bg-status-warning/25 text-[#fcd34d]',
+          }
+        : {}),
+    },
     { id: 'system', label: 'System' },
   ];
   const [tab, setTab] = useState<string>(
