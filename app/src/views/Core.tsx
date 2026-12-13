@@ -1331,13 +1331,15 @@ export function Plugins() {
     core?: { has_update?: boolean; local_version?: string; remote_version?: string };
     plugins?: Array<{ id: string; name: string }>;
     rebuild_required?: boolean;
+    rebuild_reason?: string;
     rebuild?: { can_rebuild?: boolean; mode?: string; install_mode?: string; runtime_mode?: string };
     install_mode?: { mode: 'docker' | 'local'; runtime_mode: 'docker' | 'local'; matches_runtime: boolean };
     total?: number;
   } | null>(null);
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
-  const [rebuilding, setRebuilding] = useState(false);
+  const [swapping, setSwapping] = useState<'rebuild' | 'restart' | null>(null);
+  const [volumeChanged, setVolumeChanged] = useState(false);
   const [rebuildLog, setRebuildLog] = useState<string[]>([]);
   const [showRebuildLog, setShowRebuildLog] = useState(false);
   // The updater log is secondary detail — collapsed until the user asks for it.
@@ -1408,15 +1410,16 @@ export function Plugins() {
       await logPolling;
       setApplying(false);
     }
-    await rebuild();
+    await runSwap('/system/rebuild', 'rebuild');
   };
 
-  const rebuild = async () => {
-    setRebuilding(true);
+  const runSwap = async (endpoint: '/system/rebuild' | '/system/restart', mode: 'rebuild' | 'restart') => {
+    setSwapping(mode);
+    if (mode === 'restart') setRebuildLog([]);
     setShowRebuildLog(true);
-    // Keep the log exactly as the user left it: the git-pull phase hands over
-    // to the build/swap phase, and collapsing an already-expanded log there
-    // looked like the panel closing on its own mid-update.
+    // Keep the log exactly as the user left it during Update: the git-pull phase
+    // hands over to the build/swap phase, and collapsing an already-expanded log
+    // there looked like the panel closing on its own mid-update.
     setUpdateMsg(null);
     // Docker keeps the old app answering health until replacement; local
     // mode restarts the backend process in place.
@@ -1432,11 +1435,11 @@ export function Plugins() {
         /* ignore */
       }
       const { apiPost, resetBackendProbe } = await import('../lib/backend');
-      const r = await apiPost<{ ok: boolean; message?: string }>('/system/rebuild', {});
-      if (!r.ok) throw new Error(r.message ?? 'Rebuild refused.');
-      setUpdateMsg(r.message ?? (isLocal ? 'Restarting…' : 'Rebuilding…'));
+      const r = await apiPost<{ ok: boolean; message?: string }>(endpoint, {});
+      if (!r.ok) throw new Error(r.message ?? `${mode === 'restart' ? 'Restart' : 'Rebuild'} refused.`);
+      setUpdateMsg(r.message ?? (isLocal || mode === 'restart' ? 'Restarting…' : 'Rebuilding…'));
       for (let i = 0; i < 180; i++) {
-        await new Promise((res) => setTimeout(res, isLocal ? 2000 : 10000));
+        await new Promise((res) => setTimeout(res, isLocal || mode === 'restart' ? 2000 : 10000));
         try {
           const lj = await apiGet<{ lines?: string[] }>('/system/rebuild/log');
           if (lj.lines) {
@@ -1470,9 +1473,9 @@ export function Plugins() {
       }
       setUpdateMsg('Still waiting — reload manually once the app is back.');
     } catch (e) {
-      setUpdateMsg(e instanceof Error ? e.message : 'Rebuild failed');
+      setUpdateMsg(e instanceof Error ? e.message : `${mode === 'restart' ? 'Restart' : 'Rebuild'} failed`);
     } finally {
-      setRebuilding(false);
+      setSwapping(null);
     }
   };
 
@@ -1597,7 +1600,9 @@ export function Plugins() {
       const { apiPost, backendAvailable } = await import('../lib/backend');
       if (!(await backendAvailable())) throw new Error('Backend unreachable.');
       await apiPost('/plugins/' + id + '/volumes', { volumes: volEdits });
-      setVolMsg('saved — restart/rebuild to mount volumes');
+      setVolumeChanged(true);
+      setVolMsg('saved — restart container to mount volumes');
+      void check();
     } catch (e) {
       setVolMsg(e instanceof Error ? e.message : 'Save failed');
     }
@@ -1620,6 +1625,8 @@ export function Plugins() {
   ];
   const core = catalog?.core;
   const coreNeedsUpdate = Boolean(updates?.core?.has_update);
+  const volumeRestartNeeded =
+    volumeChanged || Boolean(updates?.rebuild_required && updates?.rebuild_reason?.includes('volumes '));
 
   return (
     <div>
@@ -1632,11 +1639,23 @@ export function Plugins() {
           {catalogLoading ? 'Loading catalog…' : 'Reload catalog'}
         </GhostButton>
         <GhostButton
-          disabled={checking || applying || rebuilding || updateUnavailable}
+          disabled={checking || applying || swapping !== null || updateUnavailable}
           onClick={() => void updateAll()}
           className={coreNeedsUpdate ? 'border-status-warning/50 bg-status-warning/15 text-[#fcd34d] hover:bg-status-warning/25' : updates?.plugins && updates.plugins.length > 0 ? 'border-secondary/50 bg-secondary/15 text-[#22d3ee] hover:bg-secondary/25' : ''}
         >
-          {applying || rebuilding ? 'Updating…' : 'Update'}
+          {applying || swapping === 'rebuild' ? 'Updating…' : 'Update'}
+        </GhostButton>
+        <GhostButton
+          disabled={checking || applying || swapping !== null || updateUnavailable}
+          onClick={() => void runSwap('/system/restart', 'restart')}
+          title="Restart container / backend without rebuilding the image (applies volume changes)"
+          className={
+            volumeRestartNeeded
+              ? 'border-status-warning/50 bg-status-warning/15 text-[#fcd34d] hover:bg-status-warning/25'
+              : ''
+          }
+        >
+          {swapping === 'restart' ? 'Restarting…' : 'Restart'}
         </GhostButton>
         {applying && (
           <div className="min-w-40 flex-1">
@@ -1664,11 +1683,13 @@ export function Plugins() {
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-status-warning/30 bg-status-warning/[0.07] px-2 py-1.5 font-mono text-[11px]">
           <span className="text-[#fcd34d]">Restart required</span>
           <span className="text-ink-faint">
-            {updates.rebuild?.mode === 'docker'
-              ? 'press Update above (pulls latest code, then rebuilds)'
-              : updates.rebuild?.mode === 'local'
-                ? 'press Update above (pulls latest code, then restarts)'
-                : 'see the deployment notice above'}
+            {volumeRestartNeeded && updates.rebuild?.mode === 'docker'
+              ? 'press Restart above (applies updated volumes without rebuilding)'
+              : updates.rebuild?.mode === 'docker'
+                ? 'press Update above (pulls latest code, then rebuilds)'
+                : updates.rebuild?.mode === 'local'
+                  ? 'press Update above (pulls latest code, then restarts)'
+                  : 'see the deployment notice above'}
           </span>
         </div>
       )}
@@ -1677,7 +1698,7 @@ export function Plugins() {
         (() => {
           const isLocal = updates?.rebuild?.mode === 'local';
           const { steps, active, failed } = selfUpdateProgress(rebuildLog, isLocal);
-          const running = applying || rebuilding;
+          const running = applying || swapping !== null;
           const finished = active >= steps.length;
           const statusText = finished
             ? 'Update complete — reloading…'

@@ -40,6 +40,14 @@ def needs_rebuild() -> bool:
     return os.path.exists(flag_path())
 
 
+def rebuild_reason() -> str:
+    try:
+        with open(flag_path(), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def mark_rebuild(reason: str = "") -> None:
     try:
         with open(flag_path(), "w", encoding="utf-8") as f:
@@ -393,25 +401,29 @@ def _old_host_port(c, container_port: int = 5000):
     return None
 
 
-def _rebuild_container() -> None:
+def _rebuild_container(build_image: bool = True) -> None:
     """Blue-green self-replace. Runs in a thread; progress in .rebuild.log.
 
-    Build the image, start a -new sibling, wait for its healthcheck, then
-    swap names and stop the old self. A failed build/start leaves the running
-    container untouched — it can never strand the app anymore.
+    Build the image (when ``build_image`` is true), start a -new sibling, wait
+    for its healthcheck, then swap names and stop the old self. A failed
+    build/start leaves the running container untouched — it can never strand
+    the app anymore.
     """
     new_name = "sdcodex-new"
     try:
         client = _docker_client()
         root = root_dir()
-        _rlog(f"image build started from {root}")
-        for chunk in client.api.build(path=root, dockerfile="Dockerfile", tag=IMAGE_TAG, rm=True, decode=True):
-            if isinstance(chunk, dict):
-                if chunk.get("stream"):
-                    _rlog("build: " + chunk["stream"].strip()[:160])
-                if chunk.get("error"):
-                    _rlog("BUILD ERROR: " + str(chunk["error"])[:500])
-                    return
+        if build_image:
+            _rlog(f"image build started from {root}")
+            for chunk in client.api.build(path=root, dockerfile="Dockerfile", tag=IMAGE_TAG, rm=True, decode=True):
+                if isinstance(chunk, dict):
+                    if chunk.get("stream"):
+                        _rlog("build: " + chunk["stream"].strip()[:160])
+                    if chunk.get("error"):
+                        _rlog("BUILD ERROR: " + str(chunk["error"])[:500])
+                        return
+        else:
+            _rlog("container restart started (skipping image build)")
         cfg = _load_service(root)
         me_id = socket.gethostname()
         try:
@@ -727,8 +739,8 @@ def _rebuild_frontend_local(root: str) -> bool:
         return False
 
 
-def _restart_process() -> None:
-    """Bare metal: rebuild the frontend (Pinokio/local-dev layout) then re-exec.
+def _restart_process(build_frontend: bool = True) -> None:
+    """Bare metal: optionally rebuild the frontend then re-exec.
 
     In Pinokio the frontend is a pre-built Vite bundle baked into
     ``backend/sdcodex/static/``.  After ``git pull`` the source changes but
@@ -740,7 +752,8 @@ def _restart_process() -> None:
     time.sleep(2)
 
     root = root_dir()
-    _rebuild_frontend_local(root)
+    if build_frontend:
+        _rebuild_frontend_local(root)
 
     clear_rebuild()
     run_py = os.path.join(root, "backend", "run.py")
@@ -748,7 +761,7 @@ def _restart_process() -> None:
     os.execv(sys.executable, [sys.executable, run_py])
 
 
-def start_rebuild() -> tuple[bool, str]:
+def start_rebuild(build_image: bool = True) -> tuple[bool, str]:
     """Kick off a rebuild/restart in the background. Returns ack immediately."""
     capability = rebuild_capability()
     if not capability["can_rebuild"]:
@@ -759,13 +772,29 @@ def start_rebuild() -> tuple[bool, str]:
                 "the selected mode; this setting does not migrate installations."
             )
         return False, "Docker self-rebuild is unavailable; update or restart it from the host."
+    if not build_image:
+        try:
+            with open(os.path.join(root_dir(), ".rebuild.log"), "w", encoding="utf-8") as f:
+                f.write("")
+        except OSError:
+            pass
     if capability["mode"] == "docker":
-        t = threading.Thread(target=_rebuild_container, daemon=True)
+        t = threading.Thread(target=_rebuild_container, kwargs={"build_image": build_image}, daemon=True)
         t.start()
-        return True, "Rebuild started — image build takes several minutes. The app will come back on its own."
-    t = threading.Thread(target=_restart_process, daemon=True)
+        msg = (
+            "Rebuild started — image build takes several minutes. The app will come back on its own."
+            if build_image
+            else "Restart started — recreating container without rebuilding the image."
+        )
+        return True, msg
+    t = threading.Thread(target=_restart_process, kwargs={"build_frontend": build_image}, daemon=True)
     t.start()
     return True, "Local backend restarting…"
+
+
+def start_restart() -> tuple[bool, str]:
+    """Restart the container/backend without rebuilding the image/frontend."""
+    return start_rebuild(build_image=False)
 
 
 def rebuild_capability() -> dict:

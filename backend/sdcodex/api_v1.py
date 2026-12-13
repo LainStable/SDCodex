@@ -1285,6 +1285,7 @@ def updates_check():
             "core": core,
             "plugins": plugin_updates,
             "rebuild_required": rebuild_required,
+            "rebuild_reason": rebuilder_mod.rebuild_reason(),
             "rebuild": rebuilder_mod.rebuild_capability(),
             "install_mode": rebuilder_mod.install_mode_status(),
             "total": (1 if core.get("has_update") else 0)
@@ -1333,6 +1334,24 @@ def system_rebuild():
     if ok and rebuilder_mod.rebuild_capability().get("mode") == "local":
         msg = (
             "Rebuilding frontend and restarting backend… "
+            "If you are running via Pinokio, click \u2018Start\u2019 in the launcher "
+            "once the app goes offline to bring it back."
+        )
+    return jsonify({"ok": ok, "message": msg}), (200 if ok else 409)
+
+
+@api_v1.post("/system/restart")
+def system_restart():
+    """Recreate the container (or re-exec the local backend) without rebuilding."""
+    _, err = _admin_or_401()
+    if err:
+        return err
+    from . import rebuilder as rebuilder_mod
+
+    ok, msg = rebuilder_mod.start_restart()
+    if ok and rebuilder_mod.rebuild_capability().get("mode") == "local":
+        msg = (
+            "Restarting backend… "
             "If you are running via Pinokio, click \u2018Start\u2019 in the launcher "
             "once the app goes offline to bring it back."
         )
