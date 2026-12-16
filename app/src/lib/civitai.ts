@@ -205,7 +205,17 @@ export async function fetchModels(query: ExplorerQuery, signal?: AbortSignal): P
   if (query.type !== 'All') params.set('types', query.type);
   for (const b of query.baseModels) params.append('baseModels', b);
 
-  const res = await fetch(`${apiBase()}?${params}`, authHeaders(signal));
+  let res = await fetch(`${apiBase()}?${params}`, authHeaders(signal));
+  // After sign-in, the server-backed API key can finish syncing just after
+  // the first Explorer request. Re-read local settings once on an auth error
+  // before showing the full-page Retry state; invalid keys still fail below.
+  if (res.status === 401 || res.status === 403) {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, 500);
+      signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
+    });
+    res = await fetch(`${apiBase()}?${params}`, authHeaders(signal));
+  }
   if (!res.ok) throw new Error(`Civitai API ${res.status}`);
   const json = await res.json();
 
