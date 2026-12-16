@@ -1,21 +1,28 @@
-**[SDCodex](https://github.com/LainStable/SDCodex)** is a modular web application built with Flask for exploring, organizing, and managing Stable Diffusion and Generative AI models. It provides a clean, fast interface to browse Civitai models, organize your local library, and dynamically extend functionality through a **Plugin System**.
+# SDCodex
 
----
+<p align="center"><img src="app/public/sdcodex.svg" alt="SDCodex" width="120"></p>
 
-## 🏛️ Core Features
+**SDCodex is a self-hosted workstation for discovering, managing, and using generative AI models.** Browse Civitai, index local model folders, manage downloads, and add focused tools from the plugin catalog.
 
-- **Model Explorer & Civitai Browser:** Browse AI models by type (Checkpoint, LoRA, VAE, etc.), base model (SD 1.5, SDXL, Flux, Pony, Wan Video, etc.), and tags.
-- **Library Management:** Organize downloaded models, scan local directories, and see when a newer Civitai version is available. Open the model card, select that version, and use **Download update** in its Files section; this queues a new download and leaves the existing file in place.
-- **Creator Profiles:** Explore creators and see all models associated with them.
-- **Download Queue:** Integrated background download manager for model weights and previews.
-- **Plugin System:** Install, update, and manage official and community plugins directly from GitHub repositories.
+| Model Explorer | Caption studio |
+|---|---|
+| ![Archived SDCodex model browser](docs/images/legacy-model-explorer.jpg) | ![Archived SDCodex caption studio](docs/images/legacy-caption-studio.jpg) |
 
----
+*These archived screenshots reuse graphics from the original SDCodex README. The current interface has since evolved.*
 
-## 🚀 Initial Docker setup
+## Features
 
-Install Docker Engine, the Docker Compose v2 plugin, and OpenSSL; clone this
-repository, then run one of the initial-build scripts from the checkout:
+- **Model Explorer:** Search Civitai models by type, base model, tags, and creator; inspect versions, files, metadata, and images.
+- **Local Library:** Scan configured model directories, group files by category, read sidecar metadata, and explicitly identify unmatched models by hash.
+- **Download queue:** Start and monitor model downloads, including previews and model updates.
+- **Authentication:** Local accounts with administrator controls and optional OpenID Connect providers.
+- **Assistant and MCP:** Configure an OpenAI-compatible assistant, use plugin actions, or expose the shared tool registry through the core MCP endpoint.
+- **Plugins:** Install and update modular tools from Plugin Hub, with plugin pages, settings, storage mounts, and background task status integrated into the app.
+- **Themes:** Choose built-in themes, save custom color themes, and set an optional login background.
+
+## Install with Docker
+
+Requirements: Docker Engine, Docker Compose v2, and OpenSSL. Clone the repository and run the CPU setup script:
 
 ```bash
 git clone https://github.com/LainStable/SDCodex.git
@@ -23,157 +30,54 @@ cd SDCodex
 ./scripts/initial-build.sh
 ```
 
-This builds and starts the standard CPU-capable installation. To use NVIDIA
-GPU acceleration for RemBG instead, install a working NVIDIA host driver and
-NVIDIA Container Toolkit, verify `nvidia-smi` succeeds, then run:
+The script prepares `.env`, builds the image, and starts the app. Open [http://localhost:5000](http://localhost:5000). Use the printed bootstrap token to create the first administrator. Then remove `SDCODEX_BOOTSTRAP_TOKEN` from `.env` and recreate the service with the same Compose files. Keep any generated `docker-compose.override.yml` in the command if it contains plugin volume mounts.
+
+For NVIDIA GPU access, install a compatible host driver and NVIDIA Container Toolkit, confirm `nvidia-smi` works, then run `./scripts/initial-build-gpu.sh`. The GPU compose override grants the container GPU access; individual plugins still need compatible libraries and model providers to use it.
+
+The scripts are intended for a fresh installation and refuse to replace an existing `sdcodex` container or `sdcodex:latest` image. Update an existing installation through **Settings → Plugins & updates**. The container needs access to the Docker socket for in-app self-updates; treat access to the SDCodex host as trusted-administrator access.
+
+Persistent data defaults to `./db` and `./models`. Plugin storage folders are declared by each plugin and can be adjusted from the plugin settings in SDCodex. Back up these folders and `.env` before moving the installation.
+
+## Run from source
+
+Use Python 3 and Node.js/npm. From the repository root:
 
 ```bash
-./scripts/initial-build-gpu.sh
+./start.sh
 ```
 
-The GPU script adds `docker-compose.gpu.yml`, which grants the container GPU
-device access. RemBG installs ONNX Runtime's GPU support and selects CUDA when
-the provider is available; otherwise its model session can use CPU. The host
-driver, container toolkit, and ONNX Runtime CUDA/cuDNN versions must be
-compatible. The RemBG status page reports CUDA as in use only after a loaded
-model session actually uses the CUDA provider.
+This starts Flask at `http://localhost:5000` and the Vite development server at `http://localhost:5173`. Options include `--backend-only`, `--frontend-only`, and `--no-install`. For frontend-only development, from `app/` run `npm install` and `npm run dev`.
 
-On first run, the scripts create `.env` from `.env.example` if needed and
-generate `SECRET_KEY` plus `SDCODEX_BOOTSTRAP_TOKEN`. Save the printed bootstrap
-token, open `http://localhost:5000`, and use it to create the first
-administrator. After setup, remove `SDCODEX_BOOTSTRAP_TOKEN` from `.env` and
-recreate the container with the same Compose files used for the build. For a
-CPU installation, run `docker compose -f docker-compose.yml up -d`; for NVIDIA,
-run `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d`.
-Include `docker-compose.override.yml` too if it exists and contains configured
-plugin mounts. Existing `.env` values are preserved.
+## First account and sign-in
 
-These scripts are for a fresh installation. They refuse to replace an existing
-`sdcodex` container or `sdcodex:latest` image; update an existing install from
-**Settings → Plugins & updates**. The in-app update process preserves GPU
-device access when the running container was initially started with GPU
-support.
+The first server-backed account is created with the bootstrap token generated during initial setup. Remove the token after creating the administrator. Local passwords are stored as hashes and sessions use secure HTTP-only cookies when served over HTTPS. Administrators can configure OIDC providers under the authentication settings.
 
----
+## Official plugins
 
-## 🧩 Plugin System
+Install plugins from the in-app **Plugin Hub**. Each plugin repository has setup details, storage options, and feature documentation:
 
-SDCodex features an extensible plugin architecture. The core application provides Home, Models, and Library. All additional features are modular plugins that can be installed from within the app:
+| Plugin | Purpose |
+|---|---|
+| [ComfyCaption](plugins/ComfyCaption/README.md) | Caption images with vision-language models, process selected files in batches, and use ComfyUI custom nodes. |
+| [Gallery](plugins/Gallery/README.md) | Browse disk-backed images and videos, inspect embedded prompts/workflows, and manage media. |
+| [GalleryDL](plugins/GalleryDL/README.md) | Manage gallery-dl and yt-dlp downloads, OAuth, scheduled tasks, kiosks, and logs. |
+| [Llamaccp](plugins/Llamaccp/README.md) | Manage local GGUF models and llama.cpp, chat, and configure agent skills and MCP servers. |
+| [RemBG](plugins/RemBG/README.md) | Remove or replace image backgrounds, with preview and batch processing. |
+| [AI Renamer](plugins/sdcodex-airenamer/README.md) | Review and apply AI-generated image or video filenames with safe batch rename and undo. |
 
-### Official Plugins
+See [SDCodex Plugin Hub](https://github.com/LainStable/SDCodex-Plugin-Hub) for the catalog and [Plugin Hub README](Plugin-Hub/README.md) for publishing information.
 
-1. **[SDCodex-ComfyCaption](https://github.com/LainStable/SDCodex-ComfyCaption)**
-   - Auto-captioning with vision LLMs and JoyCaption.
-   - Custom ComfyUI nodes (`comfyui-sdcodex`) to browse and load SDCodex galleries in workflows.
+## Plugin development
 
-2. **[SDCodex-GalleryDL](https://github.com/LainStable/SDCodex-GalleryDL)**
-   - Automated batch image download tasks using `gallery-dl` and `yt-dlp`.
-   - Single-URL quick download with real-time log streaming.
-   - Slideshow kiosks and OAuth credential management for Reddit, DeviantArt, Tumblr, Flickr, and more.
+A plugin is a Git repository with a `plugin.json` manifest and a Python entrypoint. The core can host static plugin pages, register Flask blueprints, mount persistent data directories, publish background task state, and expose declared assistant actions. See the individual plugin repositories for examples and the core project guide in `AGENTS.md` for the manifest and development conventions.
 
-3. **[SDCodex-RemBG](https://github.com/LainStable/SDCodex-RemBG)**
-   - High-accuracy background removal and replacement powered by BiRefNet.
-   - Quick BG Remove, BG Replace (custom colors/images), and Background Batch Processing.
+## Repositories
 
-4. **[SDCodex-Gallery](https://github.com/LainStable/SDCodex-Gallery)**
-   - a disk-backed media gallery that scans folders directly from disk
-   - reads image captions, SD prompts and ComfyUI workflows from the images' own metadata and lets you download  
-     any ComfyUI workflow as JSON
+- [Core application](https://github.com/LainStable/SDCodex)
+- [Plugin Hub catalog](https://github.com/LainStable/SDCodex-Plugin-Hub)
+- [ComfyCaption](https://github.com/LainStable/SDCodex-ComfyCaption) · [Gallery](https://github.com/LainStable/SDCodex-Gallery) · [GalleryDL](https://github.com/LainStable/SDCodex-GalleryDL)
+- [Llamaccp](https://github.com/LainStable/SDCodex-Llamaccp) · [RemBG](https://github.com/LainStable/SDCodex-RemBG) · [AI Renamer](https://github.com/LainStable/SDCodex-AiRenamer)
 
-5. **[SDCodex-AiRenamer](https://github.com/LainStable/SDCodex-AiRenamer)**
-   - Stage image and video files, preview AI-generated filenames, then apply or undo batch renames.
+## License
 
-## 🔐 Users & SSO (local auth + OpenID Connect)
-
-- **First account setup:** Before the first launch, configure
-  `SDCODEX_BOOTSTRAP_TOKEN` with a random value of at least 32 characters (in
-  `.env` for Docker, or in the shell environment when using `start.sh`). Enter
-  it on the first-run screen to create the administrator, then remove it from
-  the environment and restart the app. Generate one with
-  `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Without a
-  configured token, server-backed first-user setup stays disabled.
-- **Local users:** Passwords are hashed with scrypt. Login uses an httpOnly
-  session cookie (`sameSite=lax`, `Secure` behind HTTPS); Civitai API keys are
-  per-user settings rather than login credentials.
-- **OpenID Connect:** Configure providers such as Keycloak, Authelia, Authentik,
-  Azure AD, or Google. SDCodex verifies ID-token signatures using the provider's
-  JWKS and checks issuer, audience, expiry, issued-at time, nonce, and authorized
-  party before trusting identity or admin claims.
-
-   
-## 🛠️ Plugin Development
-
-Any GitHub repository can be added as a plugin by including a `plugin.json` manifest at its root:
-
-```json
-{
-  "id": "my-plugin",
-  "name": "My Custom Plugin",
-  "version": "1.0.0",
-  "description": "Custom feature description",
-  "author": "YourName",
-  "repository": "https://github.com/username/my-plugin",
-  "entrypoint": "plugin:init_plugin",
-  "nav_items": [
-    {
-      "label": "My Feature",
-      "url": "/my-feature",
-    }
-  ],
-  "volumes": [
-    {
-      "env_var": "MY_DATA",
-      "host_path": "./my_data",
-      "container_path": "/data/my_data",
-      "description": "Host storage directory for plugin data"
-    }
-  ]
-} 
-
-## 🛠️ **[Plugin Update Repository](https://github.com/LainStable/SDCodex-Updater)**
-
-Example json
-
-  ```json
-  {
-  "name": "SDCodex Plugin Updates",
-  "description": "Official Index of SDCodex community plugins. Adding a plugin here makes it installable through SDCodex Settings -> Plugins.",
-  "version": "0.0.0",
-  "plugins": [
-    {
-      "id": "comfy-caption",
-      "name": "ComfyUI Captioning",
-      "description": "Auto-captioning with LLMs/JoyCaption and ComfyUI custom workflow nodes. Captioning GGUF models can be downloaded from HuggingFace via the Caption Models settings page.",
-      "repository": "https://github.com/LainStable/SDCodex-ComfyCaption",
-      "version": "0.0.0"
-    },
-    {
-      "id": "gallery",
-      "name": "SDCodex Gallery",
-      "description": "Disk-backed media gallery built into the SD Codex header. Scans folders directly, reads captions/.txt sidecars, SD prompts and ComfyUI workflows from image metadata, and downloads workflows as JSON.",
-      "repository": "https://github.com/LainStable/SDCodex-Gallery",
-      "version": "0.0.0"
-    },
-    {
-      "id": "gallery-dl",
-      "name": "GalleryDL & Tools",
-      "description": "Background gallery-dl and yt-dlp task management, quick downloads, kiosks, OAuth configuration, and a persistent activity log.",
-      "repository": "https://github.com/LainStable/SDCodex-GalleryDL",
-      "version": "0.0.0"
-    },
-    {
-      "id": "rembg",
-      "name": "RemBG Background Tools",
-      "description": "High-precision background removal, replacement, and batch processing powered by BiRefNet.",
-      "repository": "https://github.com/LainStable/SDCodex-RemBG",
-      "version": "0.0.0"
-    }
-  ]
-}
- 
-  ```
- 
----
-
-## 📜 License
-MIT License
+SDCodex core is released under the MIT License. See each plugin repository for its license and any third-party notices.
